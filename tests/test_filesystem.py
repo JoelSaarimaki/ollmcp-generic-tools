@@ -114,6 +114,35 @@ def test_edit_with_wrong_indentation_shows_the_lines_to_copy(fs):
     assert "Lines 6-7 match when indentation is ignored" in response
     assert content_of(response) == "\tprint(msg)\n    return msg"
 
+def test_edit_with_one_changed_line_shows_the_line_that_differs(project):
+    # A model added a comma to one line of a 64-line old_text and sent the same edit four times
+    rows = "".join(f'    ["Item {i}", "Hard", ""],\n' for i in range(30))
+    project.write("data.py", "ITEMS = [\n" + rows + '    ["Last", "Soft", ""]\n]\n')
+    fs = project.load("filesystem")
+    sha = sha_of(fs.read_file_with_metadata("data.py"))
+    old = rows + '    ["Last", "Soft", ""],\n]'
+    response = fs.edit_file("data.py", old, old.replace("Hard", "Soft"), sha)
+    assert response.startswith("Error (no_match)")
+    assert "Lines 2-33 come closest: old_text matches them except at line 32." in response
+    assert 'Line 32 in the file:\n\n```text\n    ["Last", "Soft", ""]\n```' in response
+    assert 'The same line in old_text:\n\n```text\n    ["Last", "Soft", ""],\n```' in response
+    fixed = old.replace('""],\n]', '""]\n]')
+    assert fs.edit_file("data.py", fixed, fixed.replace("Hard", "Soft"), sha).startswith("- Edited")
+
+def test_edit_with_many_changed_lines_shows_the_closest_block(project):
+    project.write("data.py", "".join(f"value_{i} = {i}\n" for i in range(60)))
+    fs = project.load("filesystem")
+    sha = sha_of(fs.read_file_with_metadata("data.py"))
+    old = "".join(f"value_{i} = {i}{';' if i % 5 == 0 else ''}\n" for i in range(10, 50))
+    response = fs.edit_file("data.py", old, "x = 1\n", sha)
+    assert "Lines 11-50 come closest, but 8 of the 40 lines differ." in response
+    assert content_of(response).split("\n")[0] == "value_10 = 10"
+
+def test_edit_with_text_unlike_the_file_says_to_read_it_again(fs):
+    sha = sha_of(fs.read_file_with_metadata("app.py"))
+    response = fs.edit_file("app.py", "def nothing():\n    pass\n", "x", sha)
+    assert "come closest" not in response and "Read the file again" in response
+
 def test_failed_edits_say_that_nothing_was_changed(fs, project):
     original = file_bytes(project)
     sha = sha_of(fs.read_file_with_metadata("app.py"))

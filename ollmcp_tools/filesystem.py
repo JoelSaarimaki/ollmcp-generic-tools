@@ -63,6 +63,7 @@ MAX_BACKUPS = 200  # Changes kept for restore_file; the backups of older ones ar
 BACKUP_JOURNAL = "journal.json"
 EDIT_SNIPPET_CONTEXT_LINES = 3  # Lines shown around a change after an edit
 MAX_EDIT_SNIPPET_LINES = 40
+MAX_DIFFERING_LINES = 5  # A failed edit shows up to this many differing lines one by one, more as the file's whole block
 SHRINK_WARNING_RATIO = 0.5  # write_file warns if a file of 20+ lines shrinks below this ratio
 OUTLINE_AFTER_WRITE_CHARS = min(2500, MAX_OUTPUT_CHARS // 8)  # Room for the outline shown after a write
 # Fence lines of a code block copied into edit_file with the text, e.g. '```python', removed if the text does not match with them
@@ -448,8 +449,63 @@ def _apply_edit(content: str, old: str, new: str, replace_all: bool) -> tuple[st
         if shortened or len(actual) < len(old_lines):
             message += f"\n\nOutput limited: only part of these lines is shown. Read them with read_file_with_metadata(start_line={start + 1})."
     else:
-        message += " Read the file again with 'read_file_with_metadata' and copy the text exactly as it appears in the file."
+        message += _closest_lines_message(lines, old_lines)
     raise _EditError("no_match", message)
+
+def _closest_block(lines: list[str], old_lines: list[str]) -> tuple[int, list[int]] | None:
+    """
+    Returns the 0-based start of the block of the file that matches the most lines of old_lines (ignoring
+    indentation), and the indexes of old_lines that differ from it (ignoring trailing whitespace), or None
+    if no block comes close: at least one line must match and at most a quarter of them differ.
+    """
+    n = len(old_lines)
+    if n < 2 or n > len(lines):
+        return None
+    positions: dict[str, list[int]] = {}
+    for j, line in enumerate(lines):
+        positions.setdefault(line.strip(), []).append(j)
+    # Each matching line votes for the start its block would have, so the file is not compared n times over
+    votes: dict[int, int] = {}
+    for k, line in enumerate(old_lines):
+        for j in positions.get(line.strip(), ()):
+            if 0 <= j - k <= len(lines) - n:
+                votes[j - k] = votes.get(j - k, 0) + 1
+    if not votes:
+        return None
+    start = max(votes, key=lambda s: (votes[s], -s))
+    if n - votes[start] > max(1, n // 4):
+        return None
+    return start, [k for k in range(n) if lines[start + k].rstrip() != old_lines[k].rstrip()]
+
+def _closest_lines_message(lines: list[str], old_lines: list[str]) -> str:
+    """
+    Returns the part of the no_match error that points at the closest block: the few lines where old_text
+    differs from it, side by side with the file's lines, as a small model may "correct" one line (a comma, a
+    quote) while copying and then repeat the same edit when told only to copy the text exactly.
+    """
+    closest = _closest_block(lines, old_lines)
+    if not closest:
+        return " Read the file again with 'read_file_with_metadata' and copy the text exactly as it appears in the file."
+    start, differing = closest
+    end = start + len(old_lines)
+    if len(differing) > MAX_DIFFERING_LINES:
+        actual, shortened = _shorten_lines(lines[start:end][:MAX_EDIT_SNIPPET_LINES], start + 1)
+        actual = _fit_lines(actual, MAX_OUTPUT_CHARS - min(1500, MAX_OUTPUT_CHARS // 4))
+        message = (f" Lines {start + 1}-{end} come closest, but {len(differing)} of the {len(old_lines)} lines differ."
+                   f" Copy them exactly as they appear in the file:\n\n{_content_block(actual, start + 1)}")
+        if shortened or len(actual) < len(old_lines):
+            message += f"\n\nOutput limited: only part of these lines is shown. Read them with read_file_with_metadata(start_line={start + 1})."
+        return message
+    numbers = [start + k + 1 for k in differing]
+    which = f"line {numbers[0]}" if len(numbers) == 1 else "lines " + ", ".join(str(n) for n in numbers)
+    # Each line in a block of its own, without line number prefixes, so that it can be copied as it is
+    parts = []
+    for k, number in zip(differing, numbers):
+        (in_file,), _ = _shorten_lines([lines[start + k]], number)
+        (in_old,), _ = _shorten_lines([old_lines[k]], number)
+        parts.append(f"Line {number} in the file:\n\n{code_block(in_file, 'text')}\n\nThe same line in old_text:\n\n{code_block(in_old, 'text')}")
+    return (f" Lines {start + 1}-{end} come closest: old_text matches them except at {which}.\n\n" + "\n\n".join(parts)
+            + f"\n\nChange old_text to have the file's {'line' if len(numbers) == 1 else 'lines'} exactly; the rest of it can stay as it is.")
 
 def _edit_logic(path: Path, old_text: str, new_text: str, expected_sha256: str, replace_all: bool) -> str:
     """

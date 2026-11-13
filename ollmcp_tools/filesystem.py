@@ -521,6 +521,10 @@ def _edit_logic(path: Path, old_text: str, new_text: str, expected_sha256: str, 
         return _edit_error("read_error", str(e))
 
     empty = _is_empty(info)
+    if not expected_sha256.strip() and not empty:
+        # Not "has changed since it was read": that sent qwen3.6:35b to read the unchanged file again and repeat the
+        # edit without the hash, five times (2026-11-13)
+        return _edit_error("missing_sha256", f"expected_sha256 is needed to edit {_rel(path)}: give the SHA-256 from your last read or edit of it. Its current SHA-256 is {info.sha256}.")
     if info.sha256 != expected_sha256 and not empty:
         return _edit_error("hash_mismatch", f"The file has changed since it was read. Current SHA-256: {info.sha256}. Read the file again with 'read_file_with_metadata' before editing it.")
 

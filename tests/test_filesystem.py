@@ -240,7 +240,16 @@ def test_a_file_with_text_still_needs_its_hash(project):
     project.write("one.py", "\n")
     fs = project.load("filesystem")
     assert json.loads(fs.write_file("one.py", "x"))["error"] == "file_exists"
-    assert fs.edit_file("one.py", "", "x").startswith("Error (hash_mismatch)")
+    assert fs.edit_file("one.py", "", "x").startswith("Error (missing_sha256)")
+
+def test_an_edit_without_the_hash_is_told_it_is_missing_not_that_the_file_changed(fs, project):
+    original = file_bytes(project)
+    sha = sha_of(fs.read_file_with_metadata("app.py"))
+    response = fs.edit_file("app.py", "import os", "import sys")
+    assert response.startswith("Error (missing_sha256): Nothing was changed. expected_sha256 is needed to edit app.py")
+    assert sha in response and "has changed" not in response
+    assert file_bytes(project) == original
+    assert fs.edit_file("app.py", "import os", "import sys", sha).startswith("- Edited")
 
 def test_failed_moves_deletes_and_restores_say_that_nothing_was_changed(project):
     project.write("a.txt", "a")

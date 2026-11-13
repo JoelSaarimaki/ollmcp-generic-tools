@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import content_of, sha_of, windows_only
+from conftest import content_of, windows_only
 
 NL = "\n"
 
@@ -89,27 +89,27 @@ def test_long_lines_are_shortened_with_an_instruction(project):
 # --- Editing ---
 
 def test_edit_with_text_copied_from_the_read_response(fs, project):
-    sha = sha_of(fs.read_file_with_metadata("app.py"))
-    response = fs.edit_file("app.py", '    """Says "hello" to C:\\Users\\name."""', '    """Greets the user."""', sha)
+    fs.read_file_with_metadata("app.py")
+    response = fs.edit_file("app.py", '    """Says "hello" to C:\\Users\\name."""', '    """Greets the user."""')
     assert response.startswith("- Edited")
     assert '"""Greets the user."""' in content_of(response)
     raw = file_bytes(project)
     assert raw.startswith(b"\xef\xbb\xbf") and raw.count(b"\n") == raw.count(b"\r\n")  # BOM and CRLF kept
 
 def test_edit_removes_copied_line_number_prefixes(fs):
-    sha = sha_of(fs.read_file_with_metadata("app.py"))
-    response = fs.edit_file("app.py", "9| def other():\n10|     return 1", "9| def other():\n10|     return 2", sha)
+    fs.read_file_with_metadata("app.py")
+    response = fs.edit_file("app.py", "9| def other():\n10|     return 1", "9| def other():\n10|     return 2")
     assert "Line number prefixes were removed" in response
     assert "    return 2" in content_of(response)
 
 def test_edit_ignores_trailing_whitespace(fs):
-    sha = sha_of(fs.read_file_with_metadata("app.py"))
-    response = fs.edit_file("app.py", '    msg = f"Hello, {name}!"\n\tprint(msg)', '    msg = f"Hi, {name}!"\n\tprint(msg)', sha)
+    fs.read_file_with_metadata("app.py")
+    response = fs.edit_file("app.py", '    msg = f"Hello, {name}!"\n\tprint(msg)', '    msg = f"Hi, {name}!"\n\tprint(msg)')
     assert "Matched ignoring trailing whitespace" in response
 
 def test_edit_with_wrong_indentation_shows_the_lines_to_copy(fs):
-    sha = sha_of(fs.read_file_with_metadata("app.py"))
-    response = fs.edit_file("app.py", "print(msg)\nreturn msg", "x", sha)
+    fs.read_file_with_metadata("app.py")
+    response = fs.edit_file("app.py", "print(msg)\nreturn msg", "x")
     assert response.startswith("Error (no_match)")
     assert "Lines 6-7 match when indentation is ignored" in response
     assert content_of(response) == "\tprint(msg)\n    return msg"
@@ -119,51 +119,49 @@ def test_edit_with_one_changed_line_shows_the_line_that_differs(project):
     rows = "".join(f'    ["Item {i}", "Hard", ""],\n' for i in range(30))
     project.write("data.py", "ITEMS = [\n" + rows + '    ["Last", "Soft", ""]\n]\n')
     fs = project.load("filesystem")
-    sha = sha_of(fs.read_file_with_metadata("data.py"))
+    fs.read_file_with_metadata("data.py")
     old = rows + '    ["Last", "Soft", ""],\n]'
-    response = fs.edit_file("data.py", old, old.replace("Hard", "Soft"), sha)
+    response = fs.edit_file("data.py", old, old.replace("Hard", "Soft"))
     assert response.startswith("Error (no_match)")
     assert "Lines 2-33 come closest: old_text matches them except at line 32." in response
     assert 'Line 32 in the file:\n\n```text\n    ["Last", "Soft", ""]\n```' in response
     assert 'The same line in old_text:\n\n```text\n    ["Last", "Soft", ""],\n```' in response
     fixed = old.replace('""],\n]', '""]\n]')
-    assert fs.edit_file("data.py", fixed, fixed.replace("Hard", "Soft"), sha).startswith("- Edited")
+    assert fs.edit_file("data.py", fixed, fixed.replace("Hard", "Soft")).startswith("- Edited")
 
 def test_edit_with_many_changed_lines_shows_the_closest_block(project):
     project.write("data.py", "".join(f"value_{i} = {i}\n" for i in range(60)))
     fs = project.load("filesystem")
-    sha = sha_of(fs.read_file_with_metadata("data.py"))
+    fs.read_file_with_metadata("data.py")
     old = "".join(f"value_{i} = {i}{';' if i % 5 == 0 else ''}\n" for i in range(10, 50))
-    response = fs.edit_file("data.py", old, "x = 1\n", sha)
+    response = fs.edit_file("data.py", old, "x = 1\n")
     assert "Lines 11-50 come closest, but 8 of the 40 lines differ." in response
     assert content_of(response).split("\n")[0] == "value_10 = 10"
 
 def test_edit_with_text_unlike_the_file_says_to_read_it_again(fs):
-    sha = sha_of(fs.read_file_with_metadata("app.py"))
-    response = fs.edit_file("app.py", "def nothing():\n    pass\n", "x", sha)
+    fs.read_file_with_metadata("app.py")
+    response = fs.edit_file("app.py", "def nothing():\n    pass\n", "x")
     assert "come closest" not in response and "Read the file again" in response
 
 def test_failed_edits_say_that_nothing_was_changed(fs, project):
     original = file_bytes(project)
-    sha = sha_of(fs.read_file_with_metadata("app.py"))
-    response = fs.edit_file("app.py", "no such text", "x", sha)
-    assert response.startswith("Error (no_match): Nothing was changed, and expected_sha256 is still valid.")
-    stale = fs.edit_file("app.py", "import os", "import sys", "0" * 64)
-    assert stale.startswith("Error (hash_mismatch): Nothing was changed.") and "still valid" not in stale
+    fs.read_file_with_metadata("app.py")
+    response = fs.edit_file("app.py", "no such text", "x")
+    assert response.startswith("Error (no_match): Nothing was changed.") and "Read it again before" not in response
     assert file_bytes(project) == original
-    assert fs.edit_file("app.py", "import os", "import sys", sha).startswith("- Edited")  # the same hash still works
+    assert fs.edit_file("app.py", "import os", "import sys").startswith("- Edited")  # No new read needed
 
 def test_edit_reports_multiple_matches_with_line_numbers(fs):
-    sha = sha_of(fs.read_file_with_metadata("app.py"))
-    response = fs.edit_file("app.py", "return", "yield", sha)
+    fs.read_file_with_metadata("app.py")
+    response = fs.edit_file("app.py", "return", "yield")
     assert response.startswith("Error (multiple_matches)") and "[7, 10]" in response
 
-def test_edit_replace_all_and_chained_hash(fs):
-    sha = sha_of(fs.read_file_with_metadata("app.py"))
-    first = fs.edit_file("app.py", "return", "yield", sha, replace_all=True)
-    assert "2 replacements" in first
-    second = fs.edit_file("app.py", "import os", "import sys", sha_of(first))
-    assert second.startswith("- Edited")
+def test_edit_replace_all_and_a_second_edit_without_reading_again(fs):
+    fs.read_file_with_metadata("app.py")
+    first = fs.edit_file("app.py", "return", "yield", replace_all=True)
+    assert "2 replacements" in first and "SHA-256" not in first
+    second = fs.edit_file("app.py", "import os", "import sys")
+    assert second.startswith("- Edited") and "Note:" not in second  # The tools know the file after the first edit
 
 @pytest.mark.parametrize("old, new, error", [
     ("", "x", "empty_old_text"),
@@ -171,16 +169,33 @@ def test_edit_replace_all_and_chained_hash(fs):
     ("def other():", "# ... rest of the code ...\ndef other():", "placeholder_in_new_text"),
 ])
 def test_edit_rejects_invalid_edits(fs, old, new, error):
-    sha = sha_of(fs.read_file_with_metadata("app.py"))
-    assert fs.edit_file("app.py", old, new, sha).startswith(f"Error ({error})")
+    fs.read_file_with_metadata("app.py")
+    assert fs.edit_file("app.py", old, new).startswith(f"Error ({error})")
 
-def test_edit_with_a_stale_hash_is_refused(fs):
-    response = fs.edit_file("app.py", "import os", "import sys", "0" * 64)
-    assert response.startswith("Error (hash_mismatch)") and "Current SHA-256" in response
+def test_an_edit_after_a_change_by_someone_else_is_made_with_a_note_of_the_changed_lines(fs, project):
+    fs.read_file_with_metadata("app.py")
+    text = file_bytes(project).decode("utf-8-sig").replace("def other():", "def other_one():")
+    project.write("app.py", text)  # The user renames a function after the read
+    response = fs.edit_file("app.py", "import os", "import sys")
+    assert response.startswith("- Edited") and "has changed since your last read or edit of it, at line 9" in response
+    assert "read those lines again if it depends on them" in response
+    assert "Note:" not in fs.edit_file("app.py", "import sys", "import re")  # Known again after the edit
+
+def test_a_failed_edit_after_a_change_by_someone_else_says_to_read_again(fs, project):
+    fs.read_file_with_metadata("app.py")
+    project.write("app.py", file_bytes(project).decode("utf-8-sig").replace("import os", "import pathlib"))
+    response = fs.edit_file("app.py", "import os", "import sys")
+    assert response.startswith("Error (no_match)") and "has changed since your last read or edit of it, at line 1" in response
+    assert "Read it again before the next try." in response
+
+def test_an_edit_of_a_file_not_read_is_made_with_a_note(fs, project):
+    response = fs.edit_file("app.py", "import os", "import sys")
+    assert response.startswith("- Edited") and "was not read before this edit" in response
+    assert b"import sys" in file_bytes(project)
 
 def test_edit_can_delete_lines(fs, project):
-    sha = sha_of(fs.read_file_with_metadata("app.py"))
-    fs.edit_file("app.py", "import os\n\n", "", sha)
+    fs.read_file_with_metadata("app.py")
+    fs.edit_file("app.py", "import os\n\n", "")
     assert file_bytes(project).decode("utf-8-sig").startswith("def greet")
 
 # --- Writing and creating ---
@@ -188,68 +203,79 @@ def test_edit_can_delete_lines(fs, project):
 def test_write_rejects_placeholder_comments(project):
     project.write("long.py", "".join(f"x_{i} = {i}\n" for i in range(40)))
     fs = project.load("filesystem")
-    sha = sha_of(fs.read_file_with_metadata("long.py"))
-    assert json.loads(fs.write_file("long.py", "x_0 = 0\n// ... existing code ...\n", sha))["error"] == "placeholder_in_content"
+    fs.read_file_with_metadata("long.py")
+    assert json.loads(fs.write_file("long.py", "x_0 = 0\n// ... existing code ...\n"))["error"] == "placeholder_in_content"
 
 def test_write_warns_when_a_file_shrinks_a_lot(project):
     project.write("long.py", "".join(f"x_{i} = {i}\n" for i in range(40)))
     fs = project.load("filesystem")
-    sha = sha_of(fs.read_file_with_metadata("long.py"))
-    result = json.loads(fs.write_file("long.py", "x_0 = 0\n", sha))
+    fs.read_file_with_metadata("long.py")
+    result = json.loads(fs.write_file("long.py", "x_0 = 0\n"))
     assert result["success"] and "shrank from 40 to 1 lines" in result["warning"]
 
 def test_write_keeps_line_endings(project):
     project.write("crlf.txt", "a\r\nb\r\n", newline="")
     fs = project.load("filesystem")
-    sha = sha_of(fs.read_file_with_metadata("crlf.txt"))
-    assert json.loads(fs.write_file("crlf.txt", "x\ny\n", sha))["success"]
+    fs.read_file_with_metadata("crlf.txt")
+    assert json.loads(fs.write_file("crlf.txt", "x\ny\n"))["success"]
     assert file_bytes(project, "crlf.txt") == b"x\r\ny\r\n"
 
-def test_write_with_a_hash_to_a_missing_file_is_refused(project):
-    result = json.loads(project.load("filesystem").write_file("new.py", "x", "0"))
-    assert result["error"] == "file_not_found" and result["message"].startswith("Nothing was changed.")
-    assert "leave expected_sha256 empty" in result["message"] and not (project.root / "new.py").exists()
-
-def test_write_without_a_hash_creates_a_file_with_the_line_endings_of_neighbouring_files(project):
+def test_write_creates_a_file_with_the_line_endings_of_neighbouring_files(project):
     project.write("src/a.py", "a\r\nb\r\n", newline="")
     project.write("src/b.py", "a\r\nb\r\n", newline="")
     fs = project.load("filesystem")
     assert json.loads(fs.write_file("src/new.py", "x\ny\n"))["line_ending"] == "CRLF"
-    result = json.loads(fs.write_file("src/new.py", "x"))
-    assert result["error"] == "file_exists" and result["message"].startswith("Nothing was changed.")
     assert file_bytes(project, "src/new.py") == b"x\r\ny\r\n"
+    # The AI knows the file it created, so it can replace it without reading it first
+    assert json.loads(fs.write_file("src/new.py", "z\n"))["success"]
+    project.write("src/other.py", "x\n")
+    result = json.loads(fs.write_file("src/other.py", "y"))  # Not created by the AI, not read
+    assert result["error"] == "file_exists" and result["message"].startswith("Nothing was changed.")
 
-@pytest.mark.parametrize("sha", ["", "0" * 64])
-def test_an_empty_file_is_written_without_a_hash(project, sha):
+def test_an_empty_file_is_written_without_reading_it(project):
     # There is nothing in an empty file to overwrite, and small models often skip reading it first
     project.write("empty.py", "")
-    result = json.loads(project.load("filesystem").write_file("empty.py", "x = 1\n", sha))
+    result = json.loads(project.load("filesystem").write_file("empty.py", "x = 1\n"))
     assert result["success"] and file_bytes(project, "empty.py") == b"x = 1\n"
 
-@pytest.mark.parametrize("sha", ["", "0" * 64])
-def test_an_empty_file_is_filled_by_an_edit_without_a_hash(project, sha):
+def test_an_empty_file_is_filled_by_an_edit_without_reading_it(project):
     project.write("empty.py", "")
     fs = project.load("filesystem")
-    assert fs.edit_file("empty.py", "", "x = 1\n", sha).startswith("- Edited")
+    assert fs.edit_file("empty.py", "", "x = 1\n").startswith("- Edited")
     assert file_bytes(project, "empty.py") == b"x = 1\n"
     project.write("empty.py", "")
-    assert fs.edit_file("empty.py", "y = 2", "x = 1", sha).startswith("Error (no_match)")
-    assert fs.edit_file("empty.py", "", "", sha).startswith("Error (no_change)")
+    assert fs.edit_file("empty.py", "y = 2", "x = 1").startswith("Error (no_match)")
+    assert fs.edit_file("empty.py", "", "").startswith("Error (no_change)")
 
-def test_a_file_with_text_still_needs_its_hash(project):
+def test_a_file_with_text_is_replaced_only_after_a_read(project):
     project.write("one.py", "\n")
     fs = project.load("filesystem")
-    assert json.loads(fs.write_file("one.py", "x"))["error"] == "file_exists"
-    assert fs.edit_file("one.py", "", "x").startswith("Error (missing_sha256)")
+    result = json.loads(fs.write_file("one.py", "x"))
+    assert result["error"] == "file_exists" and "was not read" in result["message"]
+    assert fs.edit_file("one.py", "", "x").startswith("Error (empty_old_text)")
+    fs.read_file_with_metadata("one.py")
+    assert json.loads(fs.write_file("one.py", "x"))["success"]
 
-def test_an_edit_without_the_hash_is_told_it_is_missing_not_that_the_file_changed(fs, project):
-    original = file_bytes(project)
-    sha = sha_of(fs.read_file_with_metadata("app.py"))
-    response = fs.edit_file("app.py", "import os", "import sys")
-    assert response.startswith("Error (missing_sha256): Nothing was changed. expected_sha256 is needed to edit app.py")
-    assert sha in response and "has changed" not in response
-    assert file_bytes(project) == original
-    assert fs.edit_file("app.py", "import os", "import sys", sha).startswith("- Edited")
+def test_a_write_over_a_change_by_someone_else_is_refused(project):
+    project.write("a.py", "one\ntwo\nthree\n")
+    fs = project.load("filesystem")
+    fs.read_file_with_metadata("a.py")
+    project.write("a.py", "one\nTWO\nthree\n")
+    result = json.loads(fs.write_file("a.py", "new\n"))
+    assert result["error"] == "file_changed" and "at line 2" in result["message"] and result["message"].startswith("Nothing was changed.")
+    assert file_bytes(project, "a.py") == b"one\nTWO\nthree\n"
+    fs.read_file_with_metadata("a.py")
+    assert json.loads(fs.write_file("a.py", "new\n"))["success"]
+
+def test_what_was_seen_follows_moves_and_is_forgotten_with_deletes(project):
+    project.write("a.py", "one\n")
+    fs = project.load("filesystem")
+    fs.read_file_with_metadata("a.py")
+    fs.move_file("a.py", "b.py")
+    assert json.loads(fs.write_file("b.py", "two\n"))["success"]  # Seen as a.py
+    fs.delete_file("b.py")
+    project.write("b.py", "three\n")
+    assert json.loads(fs.write_file("b.py", "four\n"))["error"] == "file_exists"
 
 def test_failed_moves_deletes_and_restores_say_that_nothing_was_changed(project):
     project.write("a.txt", "a")
@@ -338,30 +364,31 @@ def test_long_section_is_read_in_parts_within_the_section(project):
     assert "Read the next part with start_line=1001, end_line=1501" in response
 
 def test_edit_shows_the_outline_and_warns_about_removed_sections(service):
-    sha = sha_of(service.read_file_with_metadata("service.py"))
-    response = service.edit_file("service.py", "    def stop(self):\n        return 2\n", "", sha)
+    service.read_file_with_metadata("service.py")
+    response = service.edit_file("service.py", "    def stop(self):\n        return 2\n", "")
     assert "Warning: these sections are no longer in the file: class Service > stop()." in response
     assert response.endswith("Outline after the edit:\n\n```text\n1-5 class Service\n  4-5 start()\n9-10 main()\n```")
 
 def test_edit_reports_added_sections_without_a_warning(service):
-    sha = sha_of(service.read_file_with_metadata("service.py"))
-    response = service.edit_file("service.py", "def main():", "def helper():\n    pass\n\n\ndef main():", sha)
+    service.read_file_with_metadata("service.py")
+    response = service.edit_file("service.py", "def main():", "def helper():\n    pass\n\n\ndef main():")
     assert "Warning" not in response and response.endswith("Added sections: helper()")
 
 def test_edit_warns_when_the_file_no_longer_parses(service):
-    sha = sha_of(service.read_file_with_metadata("service.py"))
-    response = service.edit_file("service.py", "def main():", "def main(:", sha)
+    service.read_file_with_metadata("service.py")
+    response = service.edit_file("service.py", "def main():", "def main(:")
     assert "Warning: the file could be outlined before this change, but not anymore: Python syntax error at line 11" in response
 
 def test_edit_of_a_file_without_an_outline_has_no_outline(project):
     project.write("notes.txt", "a\nb\n")
     fs = project.load("filesystem")
-    response = fs.edit_file("notes.txt", "a", "c", sha_of(fs.read_file_with_metadata("notes.txt")))
+    fs.read_file_with_metadata("notes.txt")
+    response = fs.edit_file("notes.txt", "a", "c")
     assert "Outline" not in response
 
 def test_write_file_reports_removed_sections(service):
-    sha = sha_of(service.read_file_with_metadata("service.py"))
-    result = json.loads(service.write_file("service.py", "def main():\n    pass\n", sha))
+    service.read_file_with_metadata("service.py")
+    result = json.loads(service.write_file("service.py", "def main():\n    pass\n"))
     assert result["success"] and result["outline"] == ["1-2 main()"]
     assert result["removed_sections"] == ["class Service", "class Service > start()", "class Service > stop()"]
     assert "no longer in the file" in result["warning"]
@@ -373,23 +400,24 @@ def test_a_created_file_shows_the_outline(project):
 def test_responses_show_paths_relative_to_the_project_directory(service):
     response = service.read_file_with_metadata("service.py")
     assert response.startswith("- File: `service.py`\n")
-    edit = service.edit_file("service.py", "return 1", "return 3", sha_of(response))
+    edit = service.edit_file("service.py", "return 1", "return 3")
     assert edit.startswith("- Edited `service.py`:")
-    assert json.loads(service.write_file("service.py", SERVICE, sha_of(edit)))["path"] == "service.py"
+    assert json.loads(service.write_file("service.py", SERVICE))["path"] == "service.py"
 
 def test_edit_response_stays_within_the_limit(project):
     project.write("wide.py", "".join(f"x_{i} = '{'a' * 150}'\n" for i in range(60)))
     project.configure(max_output_chars=2000)
     fs = project.load("filesystem")
-    sha = sha_of(fs.read_file_with_metadata("wide.py", end_line=1))
+    fs.read_file_with_metadata("wide.py", end_line=1)
     old = "".join(f"x_{i} = '{'a' * 150}'\n" for i in range(40))
-    response = fs.edit_file("wide.py", old, old.replace("'a", "'b"), sha)
+    response = fs.edit_file("wide.py", old, old.replace("'a", "'b"))
     assert len(response) <= 2000 and "Output limited: the change continues after line" in response
 
 def test_edit_warns_when_a_ts_file_gets_a_syntax_error(project):
     project.write("app.ts", "export function a() {\n  return 1;\n}\n")
     fs = project.load("filesystem")
-    response = fs.edit_file("app.ts", "  return 1;\n}", "  return 1;", sha_of(fs.read_file_with_metadata("app.ts")))
+    fs.read_file_with_metadata("app.ts")
+    response = fs.edit_file("app.ts", "  return 1;\n}", "  return 1;")
     assert "Warning: JS/TS syntax error near line" in response
 
 def test_move_creates_missing_destination_folders(project):
@@ -430,8 +458,8 @@ def test_response_parts_are_separated_by_blank_lines(fs):
 def test_edit_ignores_copied_code_block_fences(project):
     project.write("a.py", "x = 1" + NL + "y = 2" + NL)
     fs = project.load("filesystem")
-    sha = sha_of(fs.read_file_with_metadata("a.py"))
-    response = fs.edit_file("a.py", "```python" + NL + "x = 1" + NL + "```", "```python" + NL + "x = 3" + NL + "```", sha)
+    fs.read_file_with_metadata("a.py")
+    response = fs.edit_file("a.py", "```python" + NL + "x = 1" + NL + "```", "```python" + NL + "x = 3" + NL + "```")
     assert "Code block fence lines were removed" in response
     assert (project.root / "a.py").read_text() == "x = 3" + NL + "y = 2" + NL
 
@@ -443,19 +471,22 @@ def restore(fs, path: str) -> dict:
 def test_restore_undoes_edits_one_at_a_time(project):
     project.write("a.py", "def one():\n    return 1\n")
     fs = project.load("filesystem")
-    sha = sha_of(fs.edit_file("a.py", "return 1", "return 2", sha_of(fs.read_file_with_metadata("a.py"))))
-    fs.edit_file("a.py", "def one():\n    return 2\n", "", sha)
+    fs.read_file_with_metadata("a.py")
+    fs.edit_file("a.py", "return 1", "return 2")
+    fs.edit_file("a.py", "def one():\n    return 2\n", "")
     result = restore(fs, "a.py")
     assert result["success"] and "before edit_file" in result["message"] and "1 earlier change can be undone" in result["message"]
     assert (project.root / "a.py").read_text() == "def one():\n    return 2\n"
-    assert result["sha256"] == sha and result["outline"] == ["1-2 one()"]
+    assert "sha256" not in result and result["outline"] == ["1-2 one()"]
     restore(fs, "a.py")
     assert (project.root / "a.py").read_text() == "def one():\n    return 1\n"
     assert restore(fs, "a.py")["error"] == "no_backup"
+    assert json.loads(fs.write_file("a.py", "x = 1\n"))["success"]  # A restored file counts as seen
 
 def test_restore_keeps_line_endings_and_bom_exactly(fs, project):
     original = file_bytes(project)
-    assert json.loads(fs.write_file("app.py", "x = 1\n", sha_of(fs.read_file_with_metadata("app.py"))))["success"]
+    fs.read_file_with_metadata("app.py")
+    assert json.loads(fs.write_file("app.py", "x = 1\n"))["success"]
     restore(fs, "app.py")
     assert file_bytes(project) == original
 
@@ -485,7 +516,8 @@ def test_restore_moves_a_file_back_by_either_path(project, path):
 def test_restore_undoes_changes_in_reverse_order_across_moves(project):
     project.write("a.py", "one\n")
     fs = project.load("filesystem")
-    fs.write_file("a.py", "two\n", sha_of(fs.read_file_with_metadata("a.py")))
+    fs.read_file_with_metadata("a.py")
+    fs.write_file("a.py", "two\n")
     fs.move_file("a.py", "b.py")
     restore(fs, "b.py")
     restore(fs, "a.py")
@@ -494,7 +526,8 @@ def test_restore_undoes_changes_in_reverse_order_across_moves(project):
 def test_restore_keeps_the_version_it_replaces(project):
     project.write("a.txt", "one\n")
     fs = project.load("filesystem")
-    fs.write_file("a.txt", "two\n", sha_of(fs.read_file_with_metadata("a.txt")))
+    fs.read_file_with_metadata("a.txt")
+    fs.write_file("a.txt", "two\n")
     (project.root / "a.txt").write_text("changed by the user\n")
     message = restore(fs, "a.txt")["message"]
     kept = message.split("is kept in ")[1][:-1]
@@ -528,5 +561,6 @@ def test_failed_backup_leaves_the_file_unchanged(project, monkeypatch):
         raise OSError("disk full")
     monkeypatch.setattr(fs, "_record_change", fail)
     assert json.loads(fs.delete_file("a.txt"))["error"] == "backup_error"
-    assert fs.edit_file("a.txt", "one", "two", sha_of(fs.read_file_with_metadata("a.txt"))).startswith("Error (backup_error)")
+    fs.read_file_with_metadata("a.txt")
+    assert fs.edit_file("a.txt", "one", "two").startswith("Error (backup_error)")
     assert (project.root / "a.txt").read_text() == "one\n"

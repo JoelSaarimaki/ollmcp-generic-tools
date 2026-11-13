@@ -70,7 +70,7 @@ def test_the_ai_can_read_the_instructions_and_write_plans_in_a_created_project(n
     fs = project.load("filesystem")
     assert "## Planning mode" in fs.read_file_with_metadata(".ollmcp-tools/instructions.md")
     assert json.loads(fs.write_file(".ollmcp-tools/context/plan-login.md", "# Plan\n## Steps\n"))["success"]
-    assert "read-only" in json.loads(fs.write_file(".ollmcp-tools/instructions.md", "x", "0"))["message"]
+    assert "read-only" in json.loads(fs.write_file(".ollmcp-tools/instructions.md", "x"))["message"]
     assert "access_denied" in fs.read_file_with_metadata(".ollmcp-tools/commands.json")
     outline = project.load("outline").get_outline(".ollmcp-tools/context")
     assert ".ollmcp-tools/context/plan-login.md" in outline and "## Steps" in outline

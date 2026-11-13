@@ -33,7 +33,7 @@ def test_protected_and_forbidden_files_cannot_be_read(protected_project, path):
 
 def test_protected_files_cannot_be_changed(protected_project):
     fs = protected_project.load("filesystem")
-    assert denied(fs.write_file(".mcp.json", "{}", "x"))
+    assert denied(fs.write_file(".mcp.json", "{}"))
     assert denied(fs.edit_file(".mcp.json", "a", "b", "x"))
     assert denied(fs.delete_file(".mcp.json"))
     assert denied(fs.delete_file("tools-config.json"))
@@ -91,7 +91,7 @@ def test_the_command_registry_is_protected(registry_project):
     fs = registry_project.load("filesystem")
     assert denied(fs.read_file_with_metadata("_commands/registry.json"))
     assert denied(fs.read_file_with_metadata("_COMMANDS/Registry.JSON"))
-    assert denied(fs.write_file("_commands/registry.json", "{}", "x"))
+    assert denied(fs.write_file("_commands/registry.json", "{}"))
     assert denied(fs.move_file("src/app.py", "_commands/registry.json"))
     assert denied(fs.delete_file("_commands"))
     assert SECRET in (registry_project.root / "_commands/registry.json").read_text()
@@ -106,7 +106,7 @@ def test_the_user_config_is_protected_also_inside_project_dir(make_project):
     project.configure()
     fs = project.load("filesystem")
     assert denied(fs.read_file_with_metadata(".ollmcp-tools/user-config.json"))
-    assert denied(fs.write_file(".ollmcp-tools/user-config.json", "{}", "x"))
+    assert denied(fs.write_file(".ollmcp-tools/user-config.json", "{}"))
     assert project.load("search").search_text_in_files(SECRET).startswith("- No matches")
 
 def test_a_missing_command_registry_cannot_be_created(project):
@@ -223,14 +223,14 @@ def read_only_project(project, tmp_path):
 def test_read_only_files_are_readable_wherever_they_are(read_only_project):
     fs = read_only_project.load("filesystem")
     for path in ["docs/rules.md", ".ollmcp-tools/instructions.md", str(read_only_project.outside)]:
-        assert "SHA-256" in fs.read_file_with_metadata(path), path
+        assert fs.read_file_with_metadata(path).startswith("- File: "), path
     assert "## Style" in read_only_project.load("search").search_text_in_files("Style", path=str(read_only_project.outside))
 
 def test_read_only_files_are_never_changed(read_only_project):
     fs = read_only_project.load("filesystem")
-    sha = fs.read_file_with_metadata("docs/rules.md").split("SHA-256: ")[1].split()[0]
-    for response in [fs.write_file("docs/rules.md", "x", sha), fs.edit_file("docs/rules.md", "Rules", "x", sha),
-                     fs.write_file(str(read_only_project.outside), "x", "0"), fs.delete_file("docs/rules.md"),
+    fs.read_file_with_metadata("docs/rules.md")
+    for response in [fs.write_file("docs/rules.md", "x"), fs.edit_file("docs/rules.md", "Rules", "x"),
+                     fs.write_file(str(read_only_project.outside), "x"), fs.delete_file("docs/rules.md"),
                      fs.delete_file("docs"), fs.move_file("docs", "docs2"), fs.move_file("src/app.py", "docs/rules.md"),
                      fs.restore_file("docs/rules.md")]:
         assert "read-only" in response and "Nothing was changed" in response, response

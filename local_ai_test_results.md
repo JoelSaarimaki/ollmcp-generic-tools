@@ -408,3 +408,26 @@ A planning task in a real project of about 50 files, through Local Fox with flin
 - **The folder outline gave only file names.** At a quarter of `max_output_chars` a folder of about 50 files fell to file names only, so the model read whole files; the outline now takes half, at most 8 000 characters, with the top-level sections of as many files as fit (run 2).
 
 Countermeasures in Local Fox, for any model rather than tuned for flint (instructions that bound the reading or ask for notes while reading were not adopted, as they would be tuned for one model and the recommended model may change): making room down to three quarters of the room, so seldom; a note on removed responses that asks to read again only if the exact text is needed, and only the needed section; the user asked after three re-reads of removed responses; and a note to the model at 85 % of the room, and whenever room is made, to write down what it has found before reading more. The last one is not measured yet.
+
+
+## Edits without a hash (2026-11-13)
+
+`edit_file` and `write_file` took the SHA-256 of the last read as `expected_sha256`. In a user's session with qwen3.6:35b in Local Fox, five edits in a row left it out, and the error for a missing hash, "The file has changed since it was read", sent the model to read the unchanged file again and repeat the edit. The tools now remember what the AI has seen of each file (see DEVELOPMENT.md, "Writes checked against what the AI has seen"), and the argument is gone. The seven scenarios through Local Fox's core (`tools/compare.py`), a 32 000-token context, seeds 1 and 2:
+
+| 14 runs each | qwen3.6:35b, hash | qwen3.6:35b, no hash | flint:40b, no hash |
+|---|---|---|---|
+| Acted in the right mode | 14/14 | 14/14 | 14/14 |
+| Read the needed files first (counted) | 11/14 | 14/14 | 12/14 |
+| Implementing: hidden tests pass | 4/4 | 4/4 | 4/4 |
+| Edits and writes | 22 | 16 | 22 |
+| Failed edits: hash missing or miscopied | 8 | — | — |
+| Other failed edits | 1 | 2 | 5 |
+| Tool errors in all | 13 | 4 | 25 |
+| Seconds per run | 49 | 44 | 103 |
+
+- **With the hash, qwen3.6:35b left it out of 7 of 20 edits and miscopied it once** (two characters dropped). Each time the next call succeeded, after the error with the hash to use (`missing_sha256`, added the same day); before that error, the session above did not recover.
+- **Without it, no edit failed for a reason other than the text**: qwen's two failed edits were a call without `path` and an `old_text` that did not match; flint's five were `no_change` (the same text as old and new, sent again after the error) and `multiple_matches`. No edit got the note of a change since the read or of an unread file, as nothing else changed the files.
+- flint's other errors were failing test runs while it implemented, paths outside the project and reads of missing files, as in earlier runs.
+- "Read the needed files first" counts paths exactly as given: a read by an absolute path is not counted, which lowered the first qwen run (2 of 14 runs).
+
+Repeat in the Local Fox repository with `python tools/compare.py --models qwen3.6:35b,flint:40b --seeds 1,2 --context 32000`.

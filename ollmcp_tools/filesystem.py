@@ -1,5 +1,6 @@
 # --- filesystem.py ---
 import datetime
+import difflib
 import hashlib
 import json
 import os
@@ -116,13 +117,11 @@ def _text_error(error: str, message: str) -> str:
     """
     return f"Error ({error}): {message}"
 
-def _edit_error(error: str, message: str, sha256_valid: bool = False) -> str:
+def _edit_error(error: str, message: str) -> str:
     """
-    Returns the plain-text error of an edit that was not made, saying that the file was not changed and,
-    once the hash has been checked, that the same expected_sha256 can be used for the next try.
+    Returns the plain-text error of an edit that was not made, saying that the file was not changed.
     """
-    unchanged = "Nothing was changed, and expected_sha256 is still valid." if sha256_valid else "Nothing was changed."
-    return _text_error(error, f"{unchanged} {message}")
+    return _text_error(error, f"Nothing was changed. {message}")
 
 def _not_changed(error: str, message: str, **fields) -> str:
     """
@@ -185,38 +184,103 @@ def _get_file_info(path: Path) -> FileMetadata:
         modified_at=modified_at
     )
 
+def _metadata(info: FileMetadata) -> dict:
+    """
+    Returns a file's metadata for a response. The hash is left out: the AI does not need it, as the tools keep
+    track of what it has seen (see _seen), and a hash in a response invited small models to copy it into calls.
+    """
+    fields = asdict(info)
+    fields.pop("sha256")
+    return fields
+
 def _is_empty(info: FileMetadata) -> bool:
     """
-    Returns whether the file has no text (no bytes, or only a BOM). Such a file needs no expected_sha256 to be
-    written or edited: there is nothing in it that a change could overwrite, and small models often skip reading it.
+    Returns whether the file has no text (no bytes, or only a BOM). Such a file can be written without being read
+    first: there is nothing in it that a change could overwrite, and small models often skip reading it.
     """
     return info.size_bytes == 0 or (info.has_bom and info.size_bytes == 3)
 
-def _write_logic(path: Path, content: str, expected_sha256: str, tool: str) -> str:
+# --- What the AI has seen ---
+# The server runs for one conversation, so it remembers each file as the AI last saw it: after the AI read it, or
+# changed it with these tools. A change by someone else since then (the user, a formatter run by a command) is found
+# by comparing the file with it. edit_file still makes an edit whose old_text matches, as old_text is itself the text
+# the AI saw, and notes the lines that changed; write_file, which replaces the whole file, refuses. This replaced an
+# expected_sha256 argument copied from the last read: models left it out or miscopied it in 8 of 20 edits
+# (qwen3.6:35b, 2026-11-13), each a failed call.
+
+_seen: dict[str, tuple[str, str]] = {}  # Resolved, case-normalized path -> (SHA-256, text as the AI saw it)
+
+def _seen_key(path: Path) -> str:
+    return os.path.normcase(str(path.resolve()))
+
+def _remember(path: Path) -> None:
     """
-    Validates the file hash, keeps a backup of the file for restore_file, then writes the content atomically
-    while keeping the original line endings and BOM. Returns a JSON response with the new metadata.
+    Records a file as the AI now knows it, after a read or a change by the tools; forgets it if it cannot be read.
+    """
+    try:
+        info = _get_file_info(path)
+        _seen[_seen_key(path)] = (info.sha256, _normalize_newlines(_read_text(path, info.has_bom)))
+    except Exception:
+        _seen.pop(_seen_key(path), None)
+
+def _forget(path: Path) -> None:
+    """
+    Forgets a deleted file, or every file in a deleted folder.
+    """
+    key = _seen_key(path)
+    for seen in [k for k in _seen if k == key or k.startswith(key + os.sep)]:
+        del _seen[seen]
+
+def _moved(source: Path, destination: Path) -> None:
+    """
+    Carries what the AI has seen of a moved file, or of the files in a moved folder, over to the new paths.
+    """
+    old, new = _seen_key(source), _seen_key(destination)
+    for seen in [k for k in _seen if k == old or k.startswith(old + os.sep)]:
+        _seen[new + seen[len(old):]] = _seen.pop(seen)
+
+def _changes_since_seen(path: Path, info: FileMetadata, text: str) -> str | None:
+    """
+    Compares a file with what the AI last saw of it. Returns None if it is the same, "" if the AI has not seen
+    it, or the changed lines of the file as it is now, e.g. 'lines 12-15, 40'.
+    """
+    seen = _seen.get(_seen_key(path))
+    if seen is None:
+        return ""
+    if seen[0] == info.sha256:
+        return None
+    before, now = _split_lines(seen[1]), _split_lines(_normalize_newlines(text))
+    ranges = []
+    for tag, _, _, j1, j2 in difflib.SequenceMatcher(None, before, now, autojunk=False).get_opcodes():
+        if tag != "equal":
+            # Removed lines have no lines of their own now: they are named by the line where they were
+            first, last = j1 + 1, max(j1 + 1, j2)
+            ranges.append(str(first) if first == last else f"{first}-{last}")
+    if not ranges:
+        return "line endings or encoding"
+    shown = ", ".join(ranges[:5]) + (f" and {len(ranges) - 5} more places" if len(ranges) > 5 else "")
+    return f"line {shown}" if len(ranges) == 1 and "-" not in shown else f"lines {shown}"
+
+def _write_logic(path: Path, content: str, tool: str) -> str:
+    """
+    Keeps a backup of the file for restore_file, then writes the content atomically while keeping the original
+    line endings and BOM. Returns a JSON response with the new metadata. The callers check what the AI has seen.
     """
     if not path.exists():
         return _not_changed("file_not_found", f"File not found: {_rel(path)}.")
 
-    # 1. Read metadata to validate
+    # 1. Read metadata
     try:
         info = _get_file_info(path)
     except Exception as e:
         return _not_changed("read_error", str(e))
 
-    # 2. Hash validation
-    if info.sha256 != expected_sha256 and not _is_empty(info):
-        return _not_changed("hash_mismatch", "The file has changed since it was read. Read it again with read_file_with_metadata before writing it.",
-                            current_sha256=info.sha256)
-
-    # 3. Normalize all line endings to LF, then restore the original line endings
+    # 2. Normalize all line endings to LF, then restore the original line endings
     normalized_content = _normalize_newlines(content)
     if info.line_ending == "CRLF":
         normalized_content = normalized_content.replace("\n", "\r\n")
 
-    # 4. Backup, then atomic write
+    # 3. Backup, then atomic write
     try:
         _record_change(tool, path, "copy")
     except Exception as e:
@@ -238,7 +302,7 @@ def _write_logic(path: Path, content: str, expected_sha256: str, tool: str) -> s
         return _not_changed("write_error", f"The file could not be written: {e}")
 
     new_info = _get_file_info(path)
-    return json.dumps({"success": True, **asdict(new_info)}, indent=2, ensure_ascii=False)
+    return json.dumps({"success": True, **_metadata(new_info)}, indent=2, ensure_ascii=False)
 
 def _detect_image_format(data: bytes) -> str | None:
     """
@@ -507,10 +571,12 @@ def _closest_lines_message(lines: list[str], old_lines: list[str]) -> str:
     return (f" Lines {start + 1}-{end} come closest: old_text matches them except at {which}.\n\n" + "\n\n".join(parts)
             + f"\n\nChange old_text to have the file's {'line' if len(numbers) == 1 else 'lines'} exactly; the rest of it can stay as it is.")
 
-def _edit_logic(path: Path, old_text: str, new_text: str, expected_sha256: str, replace_all: bool) -> str:
+def _edit_logic(path: Path, old_text: str, new_text: str, replace_all: bool) -> str:
     """
-    Validates the file hash, replaces old_text with new_text and writes the file with _write_logic.
-    Returns a plain-text response with the new SHA-256 and the changed lines, or an error.
+    Replaces old_text with new_text and writes the file with _write_logic. An edit whose old_text matches is made
+    even if the file changed since the AI last saw it, or if the AI has not read it: old_text is the text the AI
+    saw, and a note says what changed, so that the AI can read the rest again if its change depends on it.
+    Returns a plain-text response with the changed lines, or an error.
     """
     if not path.is_file():
         return _edit_error("file_not_found", f"File not found: {_rel(path)}. To create a new file, use write_file.")
@@ -521,39 +587,41 @@ def _edit_logic(path: Path, old_text: str, new_text: str, expected_sha256: str, 
         return _edit_error("read_error", str(e))
 
     empty = _is_empty(info)
-    if not expected_sha256.strip() and not empty:
-        # Not "has changed since it was read": that sent qwen3.6:35b to read the unchanged file again and repeat the
-        # edit without the hash, five times (2026-11-13)
-        return _edit_error("missing_sha256", f"expected_sha256 is needed to edit {_rel(path)}: give the SHA-256 from your last read or edit of it. Its current SHA-256 is {info.sha256}.")
-    if info.sha256 != expected_sha256 and not empty:
-        return _edit_error("hash_mismatch", f"The file has changed since it was read. Current SHA-256: {info.sha256}. Read the file again with 'read_file_with_metadata' before editing it.")
-
     old = _normalize_newlines(old_text)
     new = _normalize_newlines(new_text)
     if empty and old.strip():
         return _edit_error("no_match", f"{_rel(path)} is empty, so old_text cannot match. To fill it, give an empty old_text, or use write_file.")
     if not old and not empty:
-        return _edit_error("empty_old_text", "old_text must not be empty. Use write_file to replace the whole file.", sha256_valid=True)
+        return _edit_error("empty_old_text", "old_text must not be empty. Use write_file to replace the whole file.")
     if old == new:
-        return _edit_error("no_change", "old_text and new_text are identical.", sha256_valid=not empty)
+        return _edit_error("no_change", "old_text and new_text are identical.")
 
     content = _read_text(path, info.has_bom)
     placeholder = _find_placeholder(new, content)
     if placeholder:
-        return _edit_error("placeholder_in_new_text", f"new_text contains the placeholder comment '{placeholder}'. Text is written literally, so the placeholder would replace real code. Write out the full code in new_text, or make old_text cover only the lines you change.", sha256_valid=not empty)
+        return _edit_error("placeholder_in_new_text", f"new_text contains the placeholder comment '{placeholder}'. Text is written literally, so the placeholder would replace real code. Write out the full code in new_text, or make old_text cover only the lines you change.")
 
+    changes = None if empty else _changes_since_seen(path, info, content)
+    changed_note = (f"Note: {_rel(path)} has changed since your last read or edit of it, at {changes} (numbered before this edit)."
+                    if changes else "")
     if empty:  # The new text is the file's content
         new_content, first_line, last_line, replacements, note = new, 1, max(1, len(_split_lines(new))), 1, ""
     else:
         try:
             new_content, first_line, last_line, replacements, note = _apply_edit(content, old, new, replace_all)
         except _EditError as e:
-            return _edit_error(e.error, e.message, sha256_valid=True)
+            return _edit_error(e.error, e.message + (f" {changed_note} Read it again before the next try." if changed_note else ""))
 
-    result = json.loads(_write_logic(path, new_content, info.sha256, "edit_file"))
+    result = json.loads(_write_logic(path, new_content, "edit_file"))
     if not result.get("success"):
         # The message of _write_logic already says that nothing was changed
         return _text_error(result.get("error", "write_error"), result.get("message", ""))
+    _remember(path)
+    seen_notes = []
+    if changed_note:
+        seen_notes.append(f"{changed_note} Your edit was made, as old_text matched; read those lines again if it depends on them.")
+    elif changes == "":
+        seen_notes.append(f"Note: {_rel(path)} was not read before this edit. old_text matched, so the edit was made: check that it fits the lines around it, shown below.")
 
     report = _write_report(path, content, new_content)
     warnings = report["warnings"] if report else []
@@ -576,8 +644,7 @@ def _edit_logic(path: Path, old_text: str, new_text: str, expected_sha256: str, 
     if shortened:
         limited.append(_shortened_lines_note(shortened))
     header = [f"Edited `{_rel(path)}`: {replacements} {plural}, starting at line {first_line}.{note}",
-              f"New SHA-256: {result['sha256']} (use it as expected_sha256 for the next edit to this file)",
-              *warnings, *limited]
+              *seen_notes, *warnings, *limited]
     changed = (f"Lines {snippet_start}-{snippet_end} of {len(new_lines)} after the edit:\n\n{_content_block(snippet, snippet_start, code_language(path))}"
                if new_lines else "The file is now empty.")
     return text_response(header, changed, *outline)
@@ -716,11 +783,12 @@ def _create_logic(path: Path, content: str) -> str:
 
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(normalized_content)
+    _remember(path)
 
     message = f"File created successfully.{note}"
     try:
         new_info = _get_file_info(path)
-        result = {"success": True, **asdict(new_info), "message": message}
+        result = {"success": True, **_metadata(new_info), "message": message}
         return json.dumps(_add_report(result, _write_report(path, None, content)), indent=2, ensure_ascii=False)
     except Exception:
         # Fallback if metadata retrieval fails
@@ -729,19 +797,18 @@ def _create_logic(path: Path, content: str) -> str:
 # --- Public MCP Tools ---
 
 @mcp.tool()
-def write_file(path: str, content: str, expected_sha256: str = "") -> str:
+def write_file(path: str, content: str) -> str:
     """
-    Writes a whole file: creates a new file and any missing folders, or replaces an existing file.
-    To change only part of a file, use edit_file.
+    Writes a whole file: creates a new file and any missing folders, or replaces an existing file,
+    which must be read first. To change only part of a file, use edit_file.
     content is written literally: never use placeholders such as '// ... existing code ...'.
 
     Args:
         path: The file.
         content: The complete content.
-        expected_sha256: To replace a file, the SHA-256 from its last read or edit. Empty for a new or empty file.
 
     Returns:
-        JSON with the new SHA-256 and, for code and Markdown files, the new outline and removed sections.
+        JSON with the file's metadata and, for code and Markdown files, the new outline and removed sections.
     """
     try:
         p = resolve_path(path)
@@ -751,22 +818,26 @@ def write_file(path: str, content: str, expected_sha256: str = "") -> str:
             return _not_changed("is_a_directory", f"{_rel(p)} is a folder, not a file.")
 
         if not p.exists():
-            if expected_sha256:
-                return _not_changed("file_not_found", f"File not found: {_rel(p)}. Check the path, or leave expected_sha256 empty to create a new file.")
             return _create_logic(p, content)
         try:
             info = _get_file_info(p)
             original = _read_text(p, info.has_bom)
         except Exception as e:
             return _not_changed("read_error", str(e))
-        if not expected_sha256 and not _is_empty(info):
-            return _not_changed("file_exists", f"{_rel(p)} already exists. To replace it, give the SHA-256 from read_file_with_metadata as expected_sha256, or change only part of it with edit_file.")
+        # Replacing the whole file would lose what the AI has not seen: a file it has not read, or a change since
+        changes = None if _is_empty(info) else _changes_since_seen(p, info, original)
+        if changes == "":
+            return _not_changed("file_exists", f"{_rel(p)} already exists and was not read. Read it with read_file_with_metadata before replacing it, or change only part of it with edit_file.")
+        if changes:
+            return _not_changed("file_changed", f"{_rel(p)} has changed since your last read or edit of it, at {changes}. Read it again before replacing it, or change only part of it with edit_file.")
 
         placeholder = _find_placeholder(_normalize_newlines(content), original)
         if placeholder:
             return _not_changed("placeholder_in_content", f"content contains the placeholder comment '{placeholder}'. The content is written literally, so the placeholder would replace real code. Write out the complete file, or use edit_file to change only part of it.")
 
-        result = json.loads(_write_logic(p, content, info.sha256 if _is_empty(info) else expected_sha256, "write_file"))
+        result = json.loads(_write_logic(p, content, "write_file"))
+        if result.get("success"):
+            _remember(p)
         old_count, new_count = len(_split_lines(original)), len(_split_lines(_normalize_newlines(content)))
         if result.get("success") and old_count >= 20 and new_count < old_count * SHRINK_WARNING_RATIO:
             result["warning"] = f"The file shrank from {old_count} to {new_count} lines. If you meant to change only part of it, restore the missing lines: write_file replaces the whole file, while edit_file changes only part of it."
@@ -775,7 +846,7 @@ def write_file(path: str, content: str, expected_sha256: str = "") -> str:
         return _maybe_changed("write_error", e, f"read_file_with_metadata(path='{path}')")
 
 @mcp.tool()
-def edit_file(path: str, old_text: str, new_text: str, expected_sha256: str = "", replace_all: bool = False) -> str:
+def edit_file(path: str, old_text: str, new_text: str, replace_all: bool = False) -> str:
     """
     Replaces old_text with new_text in an existing file. Prefer this over write_file.
     Copy old_text exactly from read_file_with_metadata, including indentation, without line number
@@ -786,27 +857,26 @@ def edit_file(path: str, old_text: str, new_text: str, expected_sha256: str = ""
         path: The file to edit.
         old_text: The exact text to replace.
         new_text: The replacement text.
-        expected_sha256: The SHA-256 from the last read or edit of the file. Not needed for an empty file.
         replace_all: Replace every match. Defaults to False.
 
     Returns:
-        The changed lines, the new SHA-256 (use it for the next edit without reading again) and the
-        file's outline, or an error such as no_match with the closest matching lines.
+        The changed lines and the file's outline, or an error such as no_match with the closest
+        matching lines.
     """
     try:
         p = resolve_path(path)
         if not _is_writable(p):
             return _edit_error("access_denied", access_denied_message(p))
 
-        return _edit_logic(p, old_text, new_text, expected_sha256, replace_all)
+        return _edit_logic(p, old_text, new_text, replace_all)
     except Exception as e:
         return _text_error("edit_error", f"The edit may have been partly made: read the file again with read_file_with_metadata(path='{path}') before editing it. {e}\n{traceback.format_exc()}")
 
 @mcp.tool()
 def read_file_with_metadata(path: str, start_line: int | None = None, end_line: int | None = None, line_numbers: bool = False, section: str = "") -> str:
     """
-    Reads a text file: its SHA-256, needed by edit_file and write_file, and its exact content in a
-    code block (the fence lines are not part of it). Read only what you need: a class,
+    Reads a text file: its exact content in a code block (the fence lines are not part of it),
+    with its line count and metadata. Read only what you need: a class,
     function or heading with section, or lines with start_line and end_line (e.g. a span from
     get_outline). Long files are read in parts of up to 1000 lines.
 
@@ -869,7 +939,7 @@ def read_file_with_metadata(path: str, start_line: int | None = None, end_line: 
         end = start + len(shown) - 1 if total else end
 
         encoding = "utf-8 with BOM" if info.has_bom else "utf-8"
-        header = [f"File: `{info.path}`", f"SHA-256: {info.sha256}"]
+        header = [f"File: `{info.path}`"]
         if not total:
             header.append("Lines: 0 (empty file)")
         else:
@@ -888,6 +958,7 @@ def read_file_with_metadata(path: str, start_line: int | None = None, end_line: 
         if line_numbers:
             header.append("Note: The 'N| ' line number prefixes are not part of the content. Do not copy them into edit_file.")
 
+        _remember(p)  # Also after a partial read: an edit of the rest still needs old_text to match
         return text_response(header, _content_block(shown, start, code_language(p), line_numbers))
     except Exception as e:
         return _text_error("read_error", str(e))
@@ -971,6 +1042,7 @@ def move_file(source: str, destination: str) -> str:
             except Exception as e:
                 return _backup_error(e)
             os.rename(src, src.with_name(new_name))
+            _moved(src, src.with_name(new_name))
             return json.dumps({"success": True, "message": f"Renamed {_rel(src)} to {_rel(src.with_name(new_name))}"}, indent=2, ensure_ascii=False)
         if dst.exists():
             return _not_changed("destination_exists", f"Destination already exists: {_rel(dst)}")
@@ -983,6 +1055,7 @@ def move_file(source: str, destination: str) -> str:
             return _backup_error(e)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(src), str(dst))
+        _moved(src, dst)
         return json.dumps({"success": True, "message": f"Moved {_rel(src)} to {_rel(dst)}"}, indent=2, ensure_ascii=False)
     except Exception as e:
         return _maybe_changed("move_error", e, f"get_outline(path='{source}') and get_outline(path='{destination}')")
@@ -1011,6 +1084,7 @@ def delete_file(path: str) -> str:
             _record_change("delete_file", p, "move")
         except Exception as e:
             return _backup_error(e)
+        _forget(p)
         return json.dumps({"success": True, "message": f"Deleted: {_rel(p)}. Undo with restore_file(path='{_rel(p)}') if needed."}, indent=2, ensure_ascii=False)
     except Exception as e:
         return _maybe_changed("delete_error", e, f"get_outline(path='{path}')")
@@ -1052,6 +1126,7 @@ def restore_file(path: str) -> str:
             _set_aside(source, entry_dir)
             source.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(target), str(source))
+            _moved(target, source)
             restored, message = source, f"Moved {entry['path']} back to {entry['source']}, undoing {when}."
         else:
             before_text = _text_or_none(target)
@@ -1063,6 +1138,7 @@ def restore_file(path: str) -> str:
                 message = f"Restored {entry['path']} as it was before {when}."
             else:
                 message = f"Removed {entry['path']}, undoing {when}."
+            _forget(target)
         entry["restored"] = True
         _save_journal(entries)
 
@@ -1074,7 +1150,8 @@ def restore_file(path: str) -> str:
         result = {"success": True, "message": message}
         after_text = _text_or_none(restored)
         if after_text is not None:
-            result.update(asdict(_get_file_info(restored)))
+            _remember(restored)  # The AI asked for it back as it was, and gets its outline
+            result.update(_metadata(_get_file_info(restored)))
             result = _add_report(result, _write_report(restored, None if source else before_text, after_text))
         return json.dumps(result, indent=2, ensure_ascii=False)
     except Exception as e:

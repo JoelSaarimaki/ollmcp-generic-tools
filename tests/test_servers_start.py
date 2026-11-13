@@ -114,3 +114,19 @@ def test_null_arguments_use_the_defaults(project):
                 return await session.call_tool("read_file_with_metadata", {"path": "a.txt", "section": None, "start_line": None, "line_numbers": None})
     result = asyncio.run(run())
     assert not result.is_error and "Lines: 1-2 of 2" in result.content[0].text
+
+def test_an_old_expected_sha256_argument_is_ignored(project):
+    """Projects set up before the tools kept track of what the AI read have instructions that name expected_sha256."""
+    project.write("a.txt", "one\ntwo\n")
+    config = project.configure()
+    async def run():
+        params = StdioServerParameters(command=sys.executable, args=["-m", PACKAGE],
+                                       env={**os.environ, **PACKAGE_ENV, "MCP_TOOLS_CONFIG": str(config)}, cwd=str(project.root))
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                await session.call_tool("read_file_with_metadata", {"path": "a.txt"})
+                return await session.call_tool("edit_file", {"path": "a.txt", "old_text": "one", "new_text": "three", "expected_sha256": "0" * 64})
+    result = asyncio.run(run())
+    assert not result.is_error and result.content[0].text.startswith("- Edited") and "Note:" not in result.content[0].text
+    assert (project.root / "a.txt").read_text() == "three\ntwo\n"

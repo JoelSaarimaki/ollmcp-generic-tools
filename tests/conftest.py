@@ -127,9 +127,3 @@ def content_of(response: str) -> str:
     match = re.search(r"^(`{3,})[\w+-]*\n(.*?)\n\1$", response, re.S | re.M)
     assert match, f"No code block in response:\n{response}"
     return match.group(2)
-
-def sha_of(response: str) -> str:
-    """Returns the SHA-256 shown in a read_file_with_metadata or edit_file response."""
-    match = re.search(r"SHA-256: ([0-9a-f]{64})", response)
-    assert match, f"No SHA-256 in response:\n{response}"
-    return match.group(1)

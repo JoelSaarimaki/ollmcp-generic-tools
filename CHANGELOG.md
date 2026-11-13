@@ -1,0 +1,30 @@
+# Changelog
+
+The tools follow [semantic versioning](https://semver.org/): a patch version for fixes, small features and minor or
+invisible changes, a minor version for a big, fully new feature, and a major version only for changes that break what
+clients or projects rely on (a tool or parameter removed or renamed, a setting removed or renamed, a response format
+that clients read changed, set-up projects no longer working).
+
+## 1.0.0 (2026-11-14)
+
+The first numbered release; the version was 0.1.0 until then.
+
+- **Six toolsets**, each loaded unless disabled: `filesystem` (reading, editing and writing files, images, moving,
+  deleting, `restore_file` to undo a change, `get_tools_config`), `outline` (the project's files with their
+  classes, functions and headings), `search` (exact text, file name patterns, and relevance when the exact text is
+  unknown), `git` (diffs and history), `commands` (predefined commands, such as tests, and suggesting new ones) and
+  `web` (search and fetch, with an Ollama API key).
+- **Made for small local models**: every response is limited in size and says how to get the rest; outlines and
+  reads of a section instead of cut-off files; edits tolerate common copying mistakes (indentation, line number
+  prefixes, code block fences) and show the closest lines when the text does not match; placeholder comments such
+  as `// ... existing code ...` are refused; every failed change says that nothing was changed.
+- **Edits are checked against what the AI has read**: the server remembers each file as the AI last saw it, so no
+  hash is passed. An edit whose text matches is made, with a note of the lines changed since the read; a whole file
+  is replaced only after the AI has read all of it, unchanged since.
+- **Text search results name each file once**, above its lines.
+- **Access rules in one config**: forbidden paths, allowed paths inside forbidden folders, read-only files (readable
+  also outside the project), protected files and ignored folders, checked by the file, outline, search and git
+  tools; every change is backed up for `restore_file`, outside the project.
+- **Setting up a project** with `python -m ollmcp_tools init`: the tools config, `.mcp.json` and an instructions
+  template with modes for answering, planning and implementing.
+- **The recommended model is qwen3.6:35b** (gemma4:26b before), with ollmcp and with Local Fox.

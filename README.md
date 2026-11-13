@@ -1,10 +1,10 @@
 # ollmcp-generic-tools
 
-Generic MCP tools for [ollmcp](https://github.com/jonigl/mcp-client-for-ollama), for developing Python and JS/TS projects with a local AI model run by Ollama. They are grouped into toolsets (files, outlines, search, git, commands and web search), which one MCP server serves, and each toolset or single tool can be switched off in the tools config.
+Generic MCP tools for [ollmcp](https://github.com/jonigl/mcp-client-for-ollama) (and bundled in [Local Fox](https://github.com/JoelSaarimaki/local-fox), a desktop client), for developing Python and JS/TS projects with a local AI model run by Ollama. They are grouped into toolsets (files, outlines, search, git, commands and web search), which one MCP server serves, and each toolset or single tool can be switched off in the tools config.
 
 The tools are designed for small local models with small context windows: every response is limited in size and says how to get the rest, the AI reads an outline first and then only the sections it needs, edits are checked against what the AI has read and tolerate common copying mistakes, every file change can be undone, and the tools stay within one project folder that you choose.
 
-For the design principles behind the tools and the planned improvements, see [DEVELOPMENT.md](DEVELOPMENT.md). The methods the tools use for small local models are summarized in [local_ai_methods.md](local_ai_methods.md), and what a local model did with them in replayed requests in [local_ai_test_results.md](local_ai_test_results.md).
+For the design principles behind the tools and the planned improvements, see [DEVELOPMENT.md](DEVELOPMENT.md); what each version changed is in [CHANGELOG.md](CHANGELOG.md). The methods the tools use for small local models are summarized in [local_ai_methods.md](local_ai_methods.md), and what a local model did with them in replayed requests in [local_ai_test_results.md](local_ai_test_results.md).
 
 ## Setup
 
@@ -76,6 +76,8 @@ After `init`, follow its checklist:
 3. Adapt `instructions.md` to the project, and remove the tools you disable (see [Choosing the toolsets](#choosing-the-toolsets)).
 4. Add your Ollama API key to the [user config file](#user-config-file) if you want web search. Without a key the `web` tools are not offered.
 5. Set the system prompt in ollmcp, and start each session by asking the AI to read the project instructions (see [Starting a session](#starting-a-session)).
+6. Set `num_ctx` to `32000` in ollmcp's `/model-config` and save it: ollmcp sends no context size unless it is set (see [Running](#running)).
+7. Commit `.mcp.json` and `.ollmcp-tools` (see [What to commit](#what-to-commit)), and start ollmcp in the project folder.
 
 #### What to commit
 
@@ -272,7 +274,7 @@ Provides safe and robust file system operations, including metadata retrieval, a
 - **write_file** Creates a new file, and any missing folders, with the line endings of the files next to it, or replaces the whole content of an existing file. An existing file is replaced only if the AI has read all of it, or written it, and nobody has changed it since, so that nothing the AI has not seen is overwritten; after reading only part of a file, the AI is told to edit that part instead. An empty file can be written without a read, as there is nothing in it to overwrite. Rejects placeholder comments such as `// ... existing code ...` and warns if the file shrinks to less than half.
 - **edit_file** Changes part of an existing file by replacing an exact piece of text (an empty file is filled with an empty `old_text`). The text must match, so an edit is made even if the file changed elsewhere since the AI read it; the response then names the lines that changed, so the AI can read them again if its change depends on them. Keeps the file's line endings and BOM, and shows the changed lines and the file's outline after the edit.
 - **read_file_with_metadata** Reads a text file and returns its exact content along with metadata (line count, encoding, etc.). Can read a class, function or Markdown heading by its name (`section`, e.g. `App.run` or `Install`) or a range of lines (`start_line`, `end_line`) with optional line numbers, and reads long files in parts of up to 1000 lines.
-- **read_image** Reads a PNG, JPEG, GIF or WebP image (up to 10 MB) and returns it as an image the AI can see, along with its metadata. Requires a vision-capable model, such as gemma4:26b; with other models, such as flint:40b, ollmcp skips the image and shows a warning.
+- **read_image** Reads a PNG, JPEG, GIF or WebP image (up to 10 MB) and returns it as an image the AI can see, along with its metadata. Requires a vision-capable model, such as qwen3.6:35b or gemma4:26b; with other models, such as flint:40b, ollmcp skips the image and shows a warning.
 - **move_file** Moves or renames a file or directory, creating missing destination folders. There is no separate tool for creating folders: `write_file` and `move_file` create the folders they need. There is no directory listing either: `get_outline` and `search_files_by_pattern` list the files of a folder.
 - **delete_file** Deletes a file or a directory. It is moved into the backup folder, so `restore_file` can bring it back.
 - **restore_file** Undoes the last change that `edit_file`, `write_file`, `move_file` or `delete_file` made to a file or folder, e.g. when an edit broke a file; calling it again undoes earlier changes. A restored edit gets back its exact bytes (line endings and BOM), a created file is removed, a moved file is moved back (by its old or new path), and a deleted file or folder comes back. The response shows the outline of a restored file. See [Backups](#backups).

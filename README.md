@@ -11,9 +11,9 @@ For the design principles behind the tools and the planned improvements, see [DE
 ### Prerequisites
 
 1.  **Install Ollama**:
-    Download and install Ollama from [ollama.com](https://ollama.com/). Once installed, download and try the recommended model, gemma4:26b (see [Choosing the model](#choosing-the-model)), with:
+    Download and install Ollama from [ollama.com](https://ollama.com/). Once installed, download and try the recommended model, qwen3.6:35b (see [Choosing the model](#choosing-the-model)), with:
     ```bash
-    ollama run gemma4:26b
+    ollama run qwen3.6:35b
     ```
 
 2.  **Install ollmcp and the tools**:
@@ -205,32 +205,39 @@ If a broken call or answer still appears:
 
 ### Choosing the model
 
-With ollmcp, the recommended model is **gemma4:26b**; with a client that runs a tool called by its bare name, such as
-[Local Fox](https://github.com/JoelSaarimaki/local-fox), it is **flint:40b**, which did every task of the comparison
-right (see [Model choice in DEVELOPMENT.md](DEVELOPMENT.md#model-choice)).
+The recommended model is **qwen3.6:35b**, with ollmcp and with [Local Fox](https://github.com/JoelSaarimaki/local-fox),
+a desktop client for these tools (see [Model choice in DEVELOPMENT.md](DEVELOPMENT.md#model-choice)). In tests with
+the tools (see [local_ai_test_results.md](local_ai_test_results.md#qwen36-35b-2026-11-14)), answering questions, writing
+and changing a plan, and implementing a plan or a fix, it read the files it needed, its code passed the hidden tests,
+it called the tools by their full names and made few tool errors. Through Local Fox it did every task right; through
+ollmcp it was right in 12 of 14 runs (see below). It is a mixture-of-experts model with about 3B of its 35B
+parameters used per word, so it is fast even when most of it runs on the CPU, and it can see images.
 
-The recommended model for ollmcp is **gemma4:26b**. In tests with the tools (see [local_ai_test_results.md](local_ai_test_results.md#flint-40b-glm-47-flash-and-qwen38-compared-with-gemma4-on-the-gpu-2026-11-02)), answering questions, writing and changing a plan, and implementing a plan or a fix, it kept answering, planning and implementing apart: it never changed code when asked only for an answer or a plan, and the [instructions template](ollmcp_tools/templates/instructions.md) is adapted to its mistakes. It always calls the tools by the names ollmcp gives them, and it is the fastest of the tested models and the only one with image input.
+qwen3.6 takes about 22 GB. On a GPU with less memory, Ollama puts the rest on the CPU, which needs that much free RAM: on a laptop with an 8 GB GPU, a task takes about a minute. Keep only one model loaded at a time, and check with `ollama ps` that the GPU is used. Leave its temperature at the model's own: at temperature 0, Qwen3.6 has been reported to repeat itself endlessly.
 
-gemma4 takes about 18 GB. On a GPU with less memory, Ollama puts the rest on the CPU, which needs that much free RAM: on a laptop with an 8 GB GPU, a task takes about a minute. Keep only one model loaded at a time, and check with `ollama ps` that the GPU is used.
+What to expect from qwen3.6:
+- **"Continue" can be taken as permission.** In ollmcp, a reply that stopped after announcing a step was answered with "continue" in a planning task, and the model went on to implement the plan (1 of 14 runs). When it stops in a planning or answering task, say what you want, such as "continue the plan; don't change the code".
+- **It sometimes explains a fix instead of making it** (1 of 4 runs of "Fix the bug where…"). Answer "make the change".
+- **It checks the existing plans and reviews its diff less often** than flint:40b. Ask it to look at the plans, or to review the diff, when it matters.
 
-What to expect from gemma4:
+#### Alternatives
+
+**gemma4:26b** (18 GB) was the recommended model until 2026-11-14. It keeps answering, planning and implementing apart, and the [instructions template](ollmcp_tools/templates/instructions.md) is adapted to its mistakes. What to expect from it:
 - **It sometimes asks before a direct fix.** Asked "Fix the bug where…", it may choose the planning mode, save a plan and ask whether to implement it. Answer "yes": it then implements the plan and runs the tests.
 - **It reads less than it should.** It sometimes answers from one section where several files are needed. Ask it to check the other files if the answer leaves something out.
 - **It sometimes stops after saying what it will do next** ("First, I'll search for…"). Type `continue`.
 - **It rarely answers with only a token of its chat template**, such as `<|tool_response>`. Type `/clear` and ask again (see [Starting a session](#starting-a-session)).
 
-#### Alternatives
-
-| | gemma4:26b | flint:40b | qwen3-coder:30b | gpt-oss:120b |
-|---|---|---|---|---|
-| Size | 18 GB | 22 GB | 18 GB | 65 GB |
-| Time per task, 8 GB GPU | about 1 minute | about 2 minutes | not measured | not measured |
-| Keeps the modes apart | yes | yes | no: implements unasked | mostly: changed code once when asked what to change |
-| Fixes directly when asked | often asks first | yes | yes | yes |
-| Reads what it needs | sometimes too little | yes | yes | yes |
-| Tests and reviews its changes | mostly | yes | yes | tests, no diff review |
-| Calls the tools by their full names | yes | not always: a run in ollmcp can stall | yes | yes |
-| Images | yes | no | no | no |
+| | qwen3.6:35b | gemma4:26b | flint:40b | qwen3-coder:30b | gpt-oss:120b |
+|---|---|---|---|---|---|
+| Size | 22 GB | 18 GB | 22 GB | 18 GB | 65 GB |
+| Time per task, 8 GB GPU | about 1 minute | about 1 minute | about 2 minutes | not measured | not measured |
+| Keeps the modes apart | yes, but "continue" can start implementing | yes | yes | no: implements unasked | mostly: changed code once when asked what to change |
+| Fixes directly when asked | mostly | often asks first | yes | yes | yes |
+| Reads what it needs | yes | sometimes too little | yes | yes | yes |
+| Tests and reviews its changes | sometimes | mostly | yes | yes | tests, no diff review |
+| Calls the tools by their full names | yes | yes | not always: a run in ollmcp can stall | yes | yes |
+| Images | yes | yes | no | no | no |
 
 **flint:40b** behaves best in the tests: it kept the modes apart, fixed bugs directly when asked to, read the files and plans it needed, ran the tests and reviewed its changes with the diff whenever it implemented, and its code passed every hidden test. But it sometimes calls a tool by its bare name, `read_file_with_metadata` instead of `dev_read_file_with_metadata`, mostly after reading a tool response that mentions the bare name. ollmcp finds no server for such a call and skips it without telling the model, so the model repeats the call and the run stalls (see [local_ai_test_results.md](local_ai_test_results.md#calls-by-a-tools-bare-name-2026-11-03)). If that happens, tell it "Call the tools by their full names, such as dev_read_file_with_metadata", or type `/clear` and start again. It also reads a lot before it acts, so it is about twice as slow as gemma4, and it cannot see images.
 
@@ -262,7 +269,7 @@ See [DEVELOPMENT.md](DEVELOPMENT.md#how-changes-have-been-verified) for how the 
 
 Provides safe and robust file system operations, including metadata retrieval, atomic writes and undoing the changes it makes.
 
-- **write_file** Creates a new file, and any missing folders, with the line endings of the files next to it, or replaces the whole content of an existing file. An existing file is replaced only if the AI has read it, or written it, and nobody has changed it since, so that nothing the AI has not seen is overwritten. An empty file can be written without a read, as there is nothing in it to overwrite. Rejects placeholder comments such as `// ... existing code ...` and warns if the file shrinks to less than half.
+- **write_file** Creates a new file, and any missing folders, with the line endings of the files next to it, or replaces the whole content of an existing file. An existing file is replaced only if the AI has read all of it, or written it, and nobody has changed it since, so that nothing the AI has not seen is overwritten; after reading only part of a file, the AI is told to edit that part instead. An empty file can be written without a read, as there is nothing in it to overwrite. Rejects placeholder comments such as `// ... existing code ...` and warns if the file shrinks to less than half.
 - **edit_file** Changes part of an existing file by replacing an exact piece of text (an empty file is filled with an empty `old_text`). The text must match, so an edit is made even if the file changed elsewhere since the AI read it; the response then names the lines that changed, so the AI can read them again if its change depends on them. Keeps the file's line endings and BOM, and shows the changed lines and the file's outline after the edit.
 - **read_file_with_metadata** Reads a text file and returns its exact content along with metadata (line count, encoding, etc.). Can read a class, function or Markdown heading by its name (`section`, e.g. `App.run` or `Install`) or a range of lines (`start_line`, `end_line`) with optional line numbers, and reads long files in parts of up to 1000 lines.
 - **read_image** Reads a PNG, JPEG, GIF or WebP image (up to 10 MB) and returns it as an image the AI can see, along with its metadata. Requires a vision-capable model, such as gemma4:26b; with other models, such as flint:40b, ollmcp skips the image and shows a warning.

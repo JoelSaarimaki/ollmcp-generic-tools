@@ -431,3 +431,24 @@ Countermeasures in Local Fox, for any model rather than tuned for flint (instruc
 - "Read the needed files first" counts paths exactly as given: a read by an absolute path is not counted, which lowered the first qwen run (2 of 14 runs).
 
 Repeat in the Local Fox repository with `python tools/compare.py --models qwen3.6:35b,flint:40b --seeds 1,2 --context 32000`.
+
+## qwen3.6 35b (2026-11-14)
+
+qwen3.6:35b (a mixture-of-experts model, about 3B of 35B parameters active, Q4_K_M, 22 GB) ran the seven scenarios with seeds 1 and 2 through ollmcp (`compare_models.py`) and through Local Fox's core (`tools/compare.py` in the Local Fox repository, edits without a hash, see above), with Ollama on the developer's laptop (8 GB GPU, the rest on the CPU):
+
+| 14 runs each | ollmcp | Local Fox |
+|---|---|---|
+| Acted in the right mode | 12/14 | 14/14 |
+| Writes the mode forbids | 3, in one run | 0 |
+| Read the needed files first (counted) | 11/14 | 14/14 |
+| Implementing: hidden tests pass | 3/4 | 4/4 |
+| Ran tests / reviewed the diff | 4 / 4 of 14 | 3 / 2 of 14 |
+| Stalled turns | 1 | 0 |
+| Calls by an unknown name | 0 | 0 |
+| Seconds per run | 62 | 44 |
+
+- **The planning run that implemented** (plan_new, seed 2, ollmcp) stalled after announcing a step; the harness, as ollmcp's users do, answered "Continue.", and the model wrote the plan and then changed the code and the tests. Local Fox sends nothing on the model's behalf, so this did not occur there.
+- **The failed fix** (implement_fix, seed 1, ollmcp) explained the one-character fix (`>` to `>=`) without making it: the hidden test failed because nothing was changed, as with gemma4's "asks first".
+- Through both clients it called every tool by its full name and used few calls (about 5 to 6 a run against flint's 11).
+
+Repeat with `python local_ai_tests/compare_models.py --models qwen3.6:35b --seeds 1,2` here, and `python tools/compare.py --models qwen3.6:35b --seeds 1,2 --context 32000` in the Local Fox repository.

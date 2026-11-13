@@ -208,20 +208,31 @@ def _is_empty(info: FileMetadata) -> bool:
 # expected_sha256 argument copied from the last read: models left it out or miscopied it in 8 of 20 edits
 # (qwen3.6:35b, 2026-11-13), each a failed call.
 
-_seen: dict[str, tuple[str, str]] = {}  # Resolved, case-normalized path -> (SHA-256, text as the AI saw it)
+# Resolved, case-normalized path -> (SHA-256, text as the AI saw it, whether it saw the whole file). write_file needs
+# the whole file seen: after a partial read, it would replace the file with only the part the model gives. This
+# replaced a note on every partial read that said so, as most reads are partial (sections, line ranges).
+_seen: dict[str, tuple[str, str, bool]] = {}
 
 def _seen_key(path: Path) -> str:
     return os.path.normcase(str(path.resolve()))
 
-def _remember(path: Path) -> None:
+def _remember(path: Path, whole: bool) -> None:
     """
-    Records a file as the AI now knows it, after a read or a change by the tools; forgets it if it cannot be read.
+    Records a file as the AI now knows it, after a read or a change by the tools, and whether it knows all of it;
+    forgets it if it cannot be read.
     """
     try:
         info = _get_file_info(path)
-        _seen[_seen_key(path)] = (info.sha256, _normalize_newlines(_read_text(path, info.has_bom)))
+        _seen[_seen_key(path)] = (info.sha256, _normalize_newlines(_read_text(path, info.has_bom)), whole)
     except Exception:
         _seen.pop(_seen_key(path), None)
+
+def _seen_whole(path: Path, info: FileMetadata) -> bool:
+    """
+    Checks if the AI has seen all of the file as it is now: read whole, or written by the AI, and unchanged since.
+    """
+    seen = _seen.get(_seen_key(path))
+    return bool(seen and seen[0] == info.sha256 and seen[2])
 
 def _forget(path: Path) -> None:
     """
@@ -602,6 +613,7 @@ def _edit_logic(path: Path, old_text: str, new_text: str, replace_all: bool) -> 
         return _edit_error("placeholder_in_new_text", f"new_text contains the placeholder comment '{placeholder}'. Text is written literally, so the placeholder would replace real code. Write out the full code in new_text, or make old_text cover only the lines you change.")
 
     changes = None if empty else _changes_since_seen(path, info, content)
+    whole = empty or _seen_whole(path, info)
     changed_note = (f"Note: {_rel(path)} has changed since your last read or edit of it, at {changes} (numbered before this edit)."
                     if changes else "")
     if empty:  # The new text is the file's content
@@ -616,12 +628,12 @@ def _edit_logic(path: Path, old_text: str, new_text: str, replace_all: bool) -> 
     if not result.get("success"):
         # The message of _write_logic already says that nothing was changed
         return _text_error(result.get("error", "write_error"), result.get("message", ""))
-    _remember(path)
+    _remember(path, whole)
     seen_notes = []
     if changed_note:
         seen_notes.append(f"{changed_note} Your edit was made, as old_text matched; read those lines again if it depends on them.")
     elif changes == "":
-        seen_notes.append(f"Note: {_rel(path)} was not read before this edit. old_text matched, so the edit was made: check that it fits the lines around it, shown below.")
+        seen_notes.append(f"Note: the tools have no read of {_rel(path)} since they started (a reopened conversation starts them again). old_text matched, so the edit was made: check that it fits the lines around it, shown below.")
 
     report = _write_report(path, content, new_content)
     warnings = report["warnings"] if report else []
@@ -783,7 +795,7 @@ def _create_logic(path: Path, content: str) -> str:
 
     with open(path, "w", encoding="utf-8", newline="") as f:
         f.write(normalized_content)
-    _remember(path)
+    _remember(path, True)
 
     message = f"File created successfully.{note}"
     try:
@@ -830,6 +842,9 @@ def write_file(path: str, content: str) -> str:
             return _not_changed("file_exists", f"{_rel(p)} already exists and was not read. Read it with read_file_with_metadata before replacing it, or change only part of it with edit_file.")
         if changes:
             return _not_changed("file_changed", f"{_rel(p)} has changed since your last read or edit of it, at {changes}. Read it again before replacing it, or change only part of it with edit_file.")
+        if changes is None and not _is_empty(info) and not _seen_whole(p, info):
+            lines = len(_split_lines(_normalize_newlines(original)))
+            return _not_changed("partly_read", f"You have read only part of {_rel(p)}, which has {lines} lines: write_file would replace the whole file with the content you give. Change the part with edit_file, or read the whole file first.")
 
         placeholder = _find_placeholder(_normalize_newlines(content), original)
         if placeholder:
@@ -837,7 +852,7 @@ def write_file(path: str, content: str) -> str:
 
         result = json.loads(_write_logic(p, content, "write_file"))
         if result.get("success"):
-            _remember(p)
+            _remember(p, True)
         old_count, new_count = len(_split_lines(original)), len(_split_lines(_normalize_newlines(content)))
         if result.get("success") and old_count >= 20 and new_count < old_count * SHRINK_WARNING_RATIO:
             result["warning"] = f"The file shrank from {old_count} to {new_count} lines. If you meant to change only part of it, restore the missing lines: write_file replaces the whole file, while edit_file changes only part of it."
@@ -953,12 +968,11 @@ def read_file_with_metadata(path: str, start_line: int | None = None, end_line: 
                           f" Read the next part with start_line={end + 1}{f', end_line={requested_end}' if requested_end < total else ''}, or read only the lines you need with start_line and end_line (e.g. around a line number found with search_text_in_files).")
         if shortened:
             header.append(_shortened_lines_note(shortened))
-        if total and (start > 1 or end < total):
-            header.append("Note: This is only part of the file. Change it with edit_file: write_file would replace the whole file with only this part.")
         if line_numbers:
             header.append("Note: The 'N| ' line number prefixes are not part of the content. Do not copy them into edit_file.")
 
-        _remember(p)  # Also after a partial read: an edit of the rest still needs old_text to match
+        # Also after a partial read, for edits; a whole file read earlier and unchanged since stays seen whole
+        _remember(p, not total or (start == 1 and end == total) or _seen_whole(p, info))
         return text_response(header, _content_block(shown, start, code_language(p), line_numbers))
     except Exception as e:
         return _text_error("read_error", str(e))
@@ -1150,7 +1164,7 @@ def restore_file(path: str) -> str:
         result = {"success": True, "message": message}
         after_text = _text_or_none(restored)
         if after_text is not None:
-            _remember(restored)  # The AI asked for it back as it was, and gets its outline
+            _remember(restored, False)  # The AI asked for it back as it was, but gets only its outline
             result.update(_metadata(_get_file_info(restored)))
             result = _add_report(result, _write_report(restored, None if source else before_text, after_text))
         return json.dumps(result, indent=2, ensure_ascii=False)

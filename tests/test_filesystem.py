@@ -45,7 +45,7 @@ def test_read_a_range_with_line_numbers(fs):
     response = fs.read_file_with_metadata("app.py", start_line=3, end_line=4, line_numbers=True)
     assert content_of(response).split("\n") == ["3| def greet(name):", '4|     """Says "hello" to C:\\Users\\name."""']
     assert "Lines: 3-4 of 10 (partial)" in response
-    assert "only part of the file" in response
+    assert "Note: This is only part" not in response  # write_file refuses after a partial read instead
 
 @pytest.mark.parametrize("args, error", [
     (("app.py", 50), "invalid_range"),
@@ -190,7 +190,7 @@ def test_a_failed_edit_after_a_change_by_someone_else_says_to_read_again(fs, pro
 
 def test_an_edit_of_a_file_not_read_is_made_with_a_note(fs, project):
     response = fs.edit_file("app.py", "import os", "import sys")
-    assert response.startswith("- Edited") and "was not read before this edit" in response
+    assert response.startswith("- Edited") and "the tools have no read of app.py since they started" in response
     assert b"import sys" in file_bytes(project)
 
 def test_edit_can_delete_lines(fs, project):
@@ -266,6 +266,21 @@ def test_a_write_over_a_change_by_someone_else_is_refused(project):
     assert file_bytes(project, "a.py") == b"one\nTWO\nthree\n"
     fs.read_file_with_metadata("a.py")
     assert json.loads(fs.write_file("a.py", "new\n"))["success"]
+
+def test_a_write_after_a_partial_read_is_refused(project):
+    project.write("a.py", "".join(f"x_{i} = {i}\n" for i in range(30)))
+    fs = project.load("filesystem")
+    fs.read_file_with_metadata("a.py", start_line=10, end_line=12)
+    result = json.loads(fs.write_file("a.py", "x_10 = 100\n"))
+    assert result["error"] == "partly_read" and "read only part of a.py, which has 30 lines" in result["message"]
+    assert result["message"].startswith("Nothing was changed.") and file_bytes(project, "a.py").count(b"\n") == 30
+    # An edit needs only its own lines, and leaves the file partly seen
+    assert fs.edit_file("a.py", "x_10 = 10", "x_10 = 100").startswith("- Edited")
+    assert json.loads(fs.write_file("a.py", "y = 1\n"))["error"] == "partly_read"
+    fs.read_file_with_metadata("a.py")
+    fs.read_file_with_metadata("a.py", start_line=1, end_line=2)  # A whole read stays whole after a partial one
+    fs.edit_file("a.py", "x_0 = 0", "x_0 = 1")  # and after the AI's own edit
+    assert json.loads(fs.write_file("a.py", "y = 1\n"))["success"]
 
 def test_what_was_seen_follows_moves_and_is_forgotten_with_deletes(project):
     project.write("a.py", "one\n")
@@ -481,7 +496,9 @@ def test_restore_undoes_edits_one_at_a_time(project):
     restore(fs, "a.py")
     assert (project.root / "a.py").read_text() == "def one():\n    return 1\n"
     assert restore(fs, "a.py")["error"] == "no_backup"
-    assert json.loads(fs.write_file("a.py", "x = 1\n"))["success"]  # A restored file counts as seen
+    assert json.loads(fs.write_file("a.py", "x = 1\n"))["error"] == "partly_read"  # Only its outline was shown
+    fs.read_file_with_metadata("a.py")
+    assert json.loads(fs.write_file("a.py", "x = 1\n"))["success"]
 
 def test_restore_keeps_line_endings_and_bom_exactly(fs, project):
     original = file_bytes(project)

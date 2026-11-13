@@ -195,7 +195,7 @@ def test_outline_and_search_show_allowed_paths_despite_forbidden_and_gitignored_
     folder = outline.get_outline(".ollmcp-tools")  # the forbidden folder shows only what is allowed in it
     assert ".ollmcp-tools/context/plan.md" in folder and "notes.md" not in folder
     search = allowed_project.load("search")
-    assert ".ollmcp-tools/context/plan.md:2:" in search.search_text_in_files("Steps")
+    assert ".ollmcp-tools/context/plan.md\n2: " in search.search_text_in_files("Steps")
     assert ".ollmcp-tools/context/plan.md" in search.search_files_by_pattern("*.md", recursive=True)
     assert "plan.md" in search.search_relevant_files("plan steps", path=".ollmcp-tools/context")
 

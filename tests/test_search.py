@@ -22,14 +22,19 @@ def search_project(project):
     return project
 
 def matched_files(response: str) -> list[str]:
-    return sorted({line.split(":")[0] for line in response.splitlines() if ":" in line and line.split(":")[1].isdigit()})
+    """
+    Returns the files of a text search: the lines of its code block that are paths, not 'line: text' or 'line- text'.
+    """
+    rows = content_of(response).splitlines()
+    return sorted(line for line in rows if line and line != "--" and not re.match(r"\d+[:-] ", line))
 
 def test_search_skips_binary_ignored_and_gitignored_files(search_project):
     response = search_project.load("search").search_text_in_files("formatDate")
     assert matched_files(response) == ["mytests/test_b.py", "src/app.py", "src/bundle.min.js", "src/components/App.tsx", "tests/test_a.py"]
 
 def test_long_lines_are_shortened_around_the_match(search_project):
-    line = next(l for l in search_project.load("search").search_text_in_files("formatDate").splitlines() if "bundle" in l)
+    rows = search_project.load("search").search_text_in_files("formatDate").splitlines()
+    line = rows[rows.index("src/bundle.min.js") + 1]  # The match is the line under the file's path
     assert "formatDate(x);" in line and len(line) < 400 and line.split(": ", 1)[1].startswith("...")
 
 def test_file_pattern_matches_at_a_folder_boundary(search_project):
@@ -44,7 +49,14 @@ def test_search_can_be_limited_to_a_folder_or_file(search_project):
 def test_context_lines_are_shown_grep_style(project):
     project.write("a.py", "one\ntwo\nthree\nfour\n")
     response = project.load("search").search_text_in_files("three", context_lines=1)
-    assert "a.py-2- two\na.py:3: three\na.py-4- four" in response
+    assert "a.py\n2- two\n3: three\n4- four" in response
+
+def test_each_file_is_named_once_above_its_lines(project):
+    project.write("src/a.py", "x = 1\ny = 2\nx = 3\n")
+    project.write("src/b.py", "x = 4\n")
+    response = project.load("search").search_text_in_files("x =")
+    assert content_of(response) == "src/a.py\n1: x = 1\n3: x = 3\n\nsrc/b.py\n1: x = 4"
+
 
 @pytest.mark.parametrize("query", ["foo(", "items[0", "a+*"])
 def test_invalid_regex_is_searched_as_literal_text(project, query):
@@ -52,7 +64,7 @@ def test_invalid_regex_is_searched_as_literal_text(project, query):
     response = project.load("search").search_text_in_files(query)
     assert response.startswith(f"- Note: '{query}' is not a valid regular expression")
     assert "searched for as literal text" in response
-    assert "Found 1 matches in 1 files" in response and f"a.py:1: x = {query}" in response
+    assert "Found 1 matches in 1 files" in response and f"a.py\n1: x = {query}" in response
 
 def test_invalid_regex_without_matches_still_says_it_was_literal(project):
     project.write("a.py", "x = 1\n")

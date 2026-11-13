@@ -148,15 +148,16 @@ def _search_file(path: Path, pattern: re.Pattern) -> tuple[list[str], dict[int, 
             matches[i] = match
     return lines, matches
 
-def _format_file_matches(rel_path: str, lines: list[str], matches: dict[int, re.Match], context_lines: int, limit: int) -> list[tuple[str, bool]]:
+def _format_file_matches(lines: list[str], matches: dict[int, re.Match], context_lines: int, limit: int) -> list[tuple[str, bool]]:
     """
-    Formats up to limit matches of one file, grep-style: 'path:line: text' for matching lines and
-    'path-line- text' for context lines, with '--' between separate groups of lines.
+    Formats up to limit matches of one file, to go under its path: 'line: text' for matching lines and
+    'line- text' for context lines, with '--' between separate groups of lines. The path is not repeated on every
+    line, which took a quarter of the output in searches with many matches per file.
     Returns (line, is_match) pairs, so that the caller can count the matches it shows.
     """
     shown = sorted(matches)[:limit]
     if not context_lines:
-        return [(f"{rel_path}:{i + 1}: {_shorten_line(lines[i].strip(), matches[i])}", True) for i in shown]
+        return [(f"{i + 1}: {_shorten_line(lines[i].strip(), matches[i])}", True) for i in shown]
 
     # Merge overlapping context ranges into groups
     groups = []
@@ -173,9 +174,9 @@ def _format_file_matches(rel_path: str, lines: list[str], matches: dict[int, re.
             out.append(("--", False))
         for i in range(start, end + 1):
             if i in matches and i in shown:
-                out.append((f"{rel_path}:{i + 1}: {_shorten_line(lines[i], matches[i])}", True))
+                out.append((f"{i + 1}: {_shorten_line(lines[i], matches[i])}", True))
             else:
-                out.append((f"{rel_path}-{i + 1}- {_shorten_line(lines[i])}", False))
+                out.append((f"{i + 1}- {_shorten_line(lines[i])}", False))
     return out
 
 def _suggest_folder(scope: Path, file_matches: list[tuple[tuple[str, ...], int]]) -> tuple[str, int] | None:
@@ -409,7 +410,7 @@ def search_text_in_files(query: str, case_sensitive: bool = False, path: str = "
         context_lines: Lines to show around each match, up to 5. Defaults to 0.
 
     Returns:
-        Matches as 'path:line: text', context lines as 'path-line- text'.
+        Each file's path, then its matches as 'line: text' and context lines as 'line- text'.
     """
     try:
         flags = 0 if case_sensitive else re.IGNORECASE
@@ -446,14 +447,21 @@ def search_text_in_files(query: str, case_sensitive: bool = False, path: str = "
 
             if full or shown_matches >= MAX_RESULTS:
                 continue
-            for line, is_match in _format_file_matches(rel_path, lines, matches, context_lines, MAX_RESULTS - shown_matches):
-                if used + len(line) + 1 > budget:
+            # The file's path, then its lines; a file is shown only with at least one of them
+            block, size, matches_shown = [rel_path], len(rel_path) + 1, 0
+            for line, is_match in _format_file_matches(lines, matches, context_lines, MAX_RESULTS - shown_matches):
+                if used + size + len(line) + 1 > budget:
                     full = True
                     break
-                output.append(line)
-                used += len(line) + 1
-                shown_matches += is_match
-            output.append("")
+                block.append(line)
+                size += len(line) + 1
+                matches_shown += is_match
+            if block[-1] == "--":
+                block.pop()
+            if matches_shown:
+                output.extend(block + [""])
+                used += size + 1
+                shown_matches += matches_shown
 
         location = f"'{display_path(scope, PROJECT_DIR)}'" if scope != PROJECT_DIR else "the project"
         if not total_matches:

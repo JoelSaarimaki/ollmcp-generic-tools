@@ -4,9 +4,9 @@ Outlines of source and Markdown files: their classes, functions and headings wit
 of their content. Used by get_outline, by the section reads of read_file_with_metadata,
 by search_relevant_files and by the outlines shown after a file is written.
 
-Python files are parsed with the ast module and JS/TS files with tree-sitter, which gives exact
-line spans and still outlines a file with syntax errors. Markdown headings are read line by line,
-skipping code blocks.
+Python files are parsed with the ast module and JS/TS and Rust files with tree-sitter, which gives
+exact line spans and still outlines a file with syntax errors. Markdown headings are read line by
+line, skipping code blocks.
 
 This module only parses text: it reads no configuration and no files, so it can be tested on its own.
 """
@@ -16,6 +16,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 import tree_sitter_javascript
+import tree_sitter_rust
 import tree_sitter_typescript
 from tree_sitter import Language, Node, Parser
 
@@ -23,8 +24,9 @@ from tree_sitter import Language, Node, Parser
 
 PYTHON_SUFFIXES = {".py"}
 JS_TS_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
+RUST_SUFFIXES = {".rs"}
 MARKDOWN_SUFFIXES = {".md", ".markdown"}
-OUTLINE_SUFFIXES = PYTHON_SUFFIXES | JS_TS_SUFFIXES | MARKDOWN_SUFFIXES
+OUTLINE_SUFFIXES = PYTHON_SUFFIXES | JS_TS_SUFFIXES | RUST_SUFFIXES | MARKDOWN_SUFFIXES
 MAX_PARSE_CHARS = 1024 * 1024  # Larger files (e.g. bundles) are not outlined
 MAX_SUMMARY_CHARS = 120
 MAX_LISTED_SECTIONS = 30  # Section names listed at most when a section is not found
@@ -44,7 +46,7 @@ class Section:
     """
     A class, function, heading or other part of a file, with its first and last line (1-based).
     """
-    kind: str  # class, function, method, component, hook, interface, type, enum, const, heading or block
+    kind: str  # class, function, method, component, hook, interface, type, enum, const, heading or block; in Rust also struct, union, trait, impl, mod, static and macro
     name: str
     start: int
     end: int
@@ -69,6 +71,8 @@ class Section:
             return "function (anonymous)" if self.name == "(anonymous)" else f"{self.name}()"
         if self.kind == "hook":
             return f"hook {self.name}()"
+        if self.kind == "macro":
+            return f"macro {self.name}!"
         return f"{self.kind} {self.name}"
 
 @dataclass
@@ -605,6 +609,145 @@ def _outline_js(text: str, suffix: str) -> Outline:
     outline.notes.extend(f"Re-exports {re_export}" for re_export in exports["re"])
     return outline
 
+# --- Rust ---
+# The syntax tree helpers of JS/TS (_js_text, _js_lines, _js_first_error_line) work on any tree-sitter tree and are used here too
+
+_RUST_PARSER = Parser(Language(tree_sitter_rust.language()))
+_RUST_ITEMS = {"struct_item": "struct", "enum_item": "enum", "union_item": "union", "type_item": "type",
+               "const_item": "const", "static_item": "static", "macro_definition": "macro"}
+_RUST_FUNCTION_NODES = {"function_item", "function_signature_item"}
+_RUST_COMMENT_NODES = {"line_comment", "block_comment"}
+_RUST_LOCAL_PATH = re.compile(r"(?:crate|super|self)(?:::|$)")
+
+def _rust_doc_text(code: bytes, comment: Node, marker: str) -> str | None:
+    """
+    Returns the text of a doc comment of the given kind ('outer' for '///' and '/** */', 'inner' for '//!' and
+    '/*! */'), or None if the comment is not one.
+    """
+    if not any(comment.field_name_for_child(i) == marker for i in range(comment.child_count)):
+        return None
+    doc = comment.child_by_field_name("doc")
+    return _js_text(code, doc) if doc is not None else ""
+
+def _rust_summary(texts: list[str]) -> str:
+    """
+    Returns the first descriptive line of doc comment texts, skipping the '*' prefixes of block comments.
+    """
+    for text in texts:
+        summary = _comment_summary(text)
+        if summary:
+            return summary
+    return ""
+
+def _rust_doc(code: bytes, siblings: list[Node], index: int) -> tuple[int | None, str]:
+    """
+    Returns the first line and the summary of the doc comments and attributes directly above siblings[index],
+    with no blank line in between, or (None, "") if there are none. Doc comments and attributes may come in
+    any order, e.g. '/// Doc' above '#[derive(Debug)]'; a plain comment ends them.
+    """
+    top = siblings[index].start_point[0] + 1
+    start, docs = None, []
+    index -= 1
+    while index >= 0:
+        previous = siblings[index]
+        if _js_lines(previous)[1] < top - 1:
+            break  # A blank line in between
+        if previous.type == "attribute_item":
+            pass
+        elif previous.type in _RUST_COMMENT_NODES and (text := _rust_doc_text(code, previous, "outer")) is not None:
+            docs.insert(0, text)
+        else:
+            break
+        # A comment or attribute after code on the same line, e.g. 'x(); /// y', belongs to that code
+        # (_js_lines, as a line comment's node ends at the start of the next line)
+        if index > 0 and _js_lines(siblings[index - 1])[1] > previous.start_point[0]:
+            break
+        start = top = previous.start_point[0] + 1
+        index -= 1
+    return start, _rust_summary(docs)
+
+def _rust_type_name(code: bytes, node: Node | None) -> str:
+    """
+    Returns the name of a type without its type arguments, e.g. 'Parser' for 'Parser<'a>'.
+    """
+    if node is None:
+        return "(anonymous)"
+    if node.type == "generic_type" and node.child_by_field_name("type") is not None:
+        node = node.child_by_field_name("type")
+    return " ".join(_js_text(code, node).split())
+
+def _rust_items(code: bytes, items: list[Node], in_body: bool, notes: dict) -> list[Section]:
+    """
+    Returns the sections of the items of a file, module, impl or trait, in file order: functions (methods in an
+    impl or trait), structs, enums, unions, traits and impls with their methods, modules with their items, type
+    aliases, constants, statics and macro_rules macros, with their doc comment summaries. An impl is named after
+    its type ('impl Parser'), or its trait and type ('impl Display for Parser'), so that 'Parser.new' finds a method.
+    Adds the modules declared in other files and the local use paths to notes.
+    """
+    sections = []
+    for index, node in enumerate(items):
+        if node.type == "mod_item" and node.child_by_field_name("body") is None:
+            notes["modules"].append(_js_name(code, node))  # mod config;
+            continue
+        if node.type == "use_declaration":
+            argument = node.child_by_field_name("argument")
+            path = " ".join(_js_text(code, argument).split()) if argument is not None else ""
+            if _RUST_LOCAL_PATH.match(path):
+                notes["uses"].append(path)
+            continue
+        doc_start, summary = _rust_doc(code, items, index)
+        first, last = _js_lines(node)
+        start = doc_start or first
+        if node.type in _RUST_FUNCTION_NODES:
+            sections.append(Section("method" if in_body else "function", _js_name(code, node), start, last, summary=summary))
+        elif node.type in _RUST_ITEMS and not in_body:
+            sections.append(Section(_RUST_ITEMS[node.type], _js_name(code, node), start, last, summary=summary))
+        elif node.type in ("trait_item", "impl_item", "mod_item") and not in_body:
+            if node.type == "impl_item":
+                name = _rust_type_name(code, node.child_by_field_name("type"))
+                trait = node.child_by_field_name("trait")
+                if trait is not None:
+                    name = f"{' '.join(_js_text(code, trait).split())} for {name}"
+                kind = "impl"
+            else:
+                name, kind = _js_name(code, node), node.type.removesuffix("_item")
+            section = Section(kind, name, start, last, summary=summary)
+            body = node.child_by_field_name("body")
+            if body is not None:
+                section.children = _rust_items(code, body.named_children, kind != "mod", notes)
+            sections.append(section)
+    return sections
+
+def _outline_rust(text: str) -> Outline:
+    """
+    Outlines a Rust file with tree-sitter: functions, structs, enums, unions, traits and impls with their methods,
+    inline modules with their items, type aliases, constants, statics and macro_rules macros, with the summaries of
+    their doc comments. The '//!' comments at the top are the file's summary; the modules declared in other files
+    ('mod x;') and the local use paths ('use crate::...') are listed as notes. The outline is made even if the
+    file has syntax errors, which are reported in syntax_error.
+    """
+    # The source and the tree are kept in variables while their nodes are used
+    code = text.encode("utf-8")
+    tree = _RUST_PARSER.parse(code)
+    root = tree.root_node
+    items = root.named_children
+    docs = []
+    for node in items:
+        doc = _rust_doc_text(code, node, "inner") if node.type in _RUST_COMMENT_NODES else None
+        if doc is None:
+            break
+        docs.append(doc)
+    outline = Outline(count_lines(text), summary=_rust_summary(docs))
+    if root.has_error:
+        outline.syntax_error = f"Rust syntax error near line {_js_first_error_line(root)}"
+    notes = {"modules": [], "uses": []}
+    outline.sections = _rust_items(code, items, False, notes)
+    if notes["modules"]:
+        outline.notes.append(f"Modules: {', '.join(notes['modules'])}")
+    if notes["uses"]:
+        outline.notes.append(f"Uses: {', '.join(dict.fromkeys(notes['uses']))}")
+    return outline
+
 # --- Markdown ---
 
 _MD_ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$")
@@ -693,6 +836,8 @@ def outline_text(text: str, suffix: str, known: dict | None = None) -> Outline |
         return _outline_python(text, known)
     if suffix in JS_TS_SUFFIXES:
         return _outline_js(text, suffix)
+    if suffix in RUST_SUFFIXES:
+        return _outline_rust(text)
     return _outline_markdown(text)
 
 def iter_sections(sections: list[Section], parents: tuple = ()):
@@ -721,7 +866,9 @@ def section_count(outline: Outline) -> int:
 _QUERY_SPAN = re.compile(r"^\d+-\d+\s+")
 _QUERY_EXPORT = re.compile(r"\s*\((?:default )?export\)\s*$")
 _QUERY_EXTENDS = re.compile(r"\s+extends\s+[\w$.]+\s*$")
-_QUERY_KIND = re.compile(r"^(?:#{1,6}\s+|(?:class|def|function|component|hook|interface|type|enum|const|async)\s+)")
+_QUERY_KIND = re.compile(r"^(?:#{1,6}\s+|(?:class|def|function|component|hook|interface|type|enum|const|async"
+                         r"|struct|union|trait|impl|mod|static|macro|fn|pub)\s+)")
+_QUERY_MACRO = re.compile(r"(?<=\w)!$")  # 'square!', as a Rust macro is shown and called
 
 def _query_variants(query: str) -> list[set[str]]:
     """
@@ -736,12 +883,14 @@ def _query_variants(query: str) -> list[set[str]]:
     without_export = _QUERY_EXPORT.sub("", without_summary)
     forms = [without_summary, without_export, _QUERY_EXTENDS.sub("", without_export)]
     forms += [_QUERY_KIND.sub("", form) for form in [base] + forms]
+    forms += [_QUERY_MACRO.sub("", form) for form in forms]
     return [{base}, {form.strip() for form in forms if form.strip()} - {base}]
 
 def find_sections(outline: Outline, query: str) -> list[tuple[str, Section]]:
     """
     Returns (full name, section) for the sections matching query: first by full name (e.g. 'App.run'),
-    then by name alone (e.g. 'run'), each first with the exact letter case and then ignoring it. If nothing
+    then by name alone (e.g. 'run'), then by label (e.g. 'struct Parser'), each first with the exact letter
+    case and then ignoring it. If nothing
     matches, a block of top-level statements is found by a name it assigns (e.g. 'CODES') or by one of its
     parts (e.g. 'docstring', or 'docstring, assignments' without the names that follow in the outline).
     """
@@ -758,6 +907,10 @@ def find_sections(outline: Outline, query: str) -> list[tuple[str, Section]]:
             by_name = [(name, section) for name, section in entries if norm(section.name) in wanted]
             if by_name:
                 return by_name
+            # The label as an outline shows it, so that 'struct Parser' finds the struct and not also 'impl Parser'
+            by_label = [(name, section) for name, section in entries if norm(section.label) in wanted]
+            if by_label:
+                return by_label
     for variants in variant_sets:
         for fold in (False, True):
             norm = (lambda value: value.casefold()) if fold else (lambda value: value)
@@ -784,7 +937,12 @@ def locate_section(outline: Outline | None, query: str) -> tuple[Section | None,
         return None, "section_not_found", f"No section is named '{query}'. Sections in the file: {listed or '(none)'}."
     if len(matches) > 1:
         listed = ", ".join(f"'{name}' (lines {section.start}-{section.end})" for name, section in matches[:10])
-        if len({name for name, _ in matches}) < len(matches):
+        labels = [section.label for _, section in matches]
+        if len({name for name, _ in matches}) < len(matches) and len(set(labels)) == len(labels):
+            # e.g. 'struct Parser' and 'impl Parser' in Rust, which a query with the kind tells apart
+            listed = ", ".join(f"'{section.label}' (lines {section.start}-{section.end})" for _, section in matches[:10])
+            advice = f"Name the one you need as listed, e.g. '{labels[0]}', or use start_line and end_line."
+        elif len({name for name, _ in matches}) < len(matches):
             advice = "Some of them have the same full name, so read the one you need with start_line and end_line."
         else:
             advice = "Use the full name, or start_line and end_line."

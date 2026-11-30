@@ -257,3 +257,9 @@ def test_file_outline_points_to_the_right_tool(project):
 def test_file_outline_shows_a_js_syntax_error(project):
     project.write("src/app.ts", "export function a() {\n  return 1;\n}\nexport function b( {\n")
     assert project.load("outline").get_outline("src/app.ts").startswith("- src/app.ts (4 lines, JS/TS syntax error near line 4)")
+
+def test_rust_files_are_outlined(project):
+    project.write("src/main.rs", "//! The program.\n\n/// Starts it.\nfn main() {}\n")
+    outline = project.load("outline")
+    assert "src/main.rs (4 lines): The program." in outline.get_outline("")
+    assert "3-4 main(): Starts it." in outline.get_outline("src/main.rs")

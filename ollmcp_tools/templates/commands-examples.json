@@ -83,5 +83,44 @@
     "npm_package_info": {
         "template": "npm view {arg}",
         "description": "Shows an npm package's description, latest version and dependencies from the registry. Argument: the package name, optionally with a version (e.g., 'zod' or 'zod@3')."
+    },
+    "cargo_check": {
+        "template": "cargo check --all-targets",
+        "description": "Checks that the Rust code and its tests compile, without building them, with the compiler's full explanations and suggested fixes. Run this after every change. If the output is cut, fix the first errors and run it again.",
+        "timeout": 900
+    },
+    "cargo_check_short": {
+        "template": "cargo check --all-targets --message-format short",
+        "description": "Lists every Rust compile error and warning on one line each, without explanations. Use it to see all of them when cargo_check's output is cut.",
+        "timeout": 900
+    },
+    "cargo_test": {
+        "template": "cargo test",
+        "description": "Builds and runs all the Rust tests. Use this to verify changes before considering a task done.",
+        "timeout": 900
+    },
+    "cargo_test_name": {
+        "template": "cargo test {arg}",
+        "description": "Runs the Rust tests whose names contain the given text, which is faster than all of them while working on a change. Argument: part of the test name, or its path (e.g., 'parses' or 'parser::tests::parses').",
+        "timeout": 900
+    },
+    "cargo_clippy": {
+        "template": "cargo clippy --all-targets",
+        "description": "Checks the Rust code for common mistakes and unidiomatic code with clippy.",
+        "timeout": 900
+    },
+    "cargo_fmt_check": {
+        "template": "cargo fmt --check",
+        "description": "Checks whether the Rust code follows rustfmt's formatting, without changing any files; the output shows the differences."
+    },
+    "cargo_add": {
+        "template": "cargo add {arg}",
+        "description": "Adds a dependency to Cargo.toml. Argument: the crate name, optionally with a version (e.g., 'serde' or 'serde@1').",
+        "timeout": 300
+    },
+    "cargo_dependencies": {
+        "template": "cargo tree --depth 1",
+        "description": "Lists the project's direct dependencies with the versions in use. Check a crate's version here before looking up its API.",
+        "timeout": 300
     }
 }

@@ -57,7 +57,7 @@ CODE_LANGUAGES = {
     ".py": "python", ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".jsx": "jsx",
     ".ts": "typescript", ".tsx": "tsx", ".md": "markdown", ".json": "json", ".css": "css", ".scss": "scss",
     ".html": "html", ".xml": "xml", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml", ".sql": "sql",
-    ".sh": "bash", ".ps1": "powershell", ".bat": "batch", ".cmd": "batch"
+    ".sh": "bash", ".ps1": "powershell", ".bat": "batch", ".cmd": "batch", ".rs": "rust"
 }
 
 # --- Config Loading ---

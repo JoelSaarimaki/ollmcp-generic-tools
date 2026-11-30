@@ -176,6 +176,109 @@ def test_js_notes_list_imports_and_re_exports():
     outline = outline_text('import { a } from "./a";\nexport * from "./b";\nexport { a };\n', ".ts")
     assert outline.notes == ["Imports: ./a, ./b", "Exports: a", "Re-exports all from ./b"]
 
+# --- Rust ---
+
+RUST = '''//! Parses the input.
+//! Second line.
+
+mod config;
+use crate::config::{Config, Mode};
+use std::io;
+
+/// A parser over text.
+#[derive(Debug)]
+pub struct Parser<'a> {
+    text: &'a str,
+}
+
+/** The tokens. */
+enum Token { Word, Number(u8) }
+
+impl<'a> Parser<'a> {
+    /// Makes a parser.
+    pub fn new(text: &'a str) -> Self {
+        Self { text }
+    }
+
+    const LIMIT: u8 = 1;
+}
+
+impl std::fmt::Display for Parser<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        Ok(())
+    }
+}
+
+pub trait Visit {
+    fn visit(&self);
+    fn done(&self) -> bool { true }
+}
+
+pub const MAX: usize = 3;
+static NAME: &str = "x";
+type Res<T> = Result<T, ()>;
+macro_rules! square { ($x:expr) => { $x * $x }; }
+// A plain comment is not a summary
+async fn run() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses() {}
+}
+'''
+
+def test_rust_spans_include_doc_comments_and_attributes():
+    result = spans(RUST, ".rs")
+    assert result["Parser"] == (17, 24)  # The impl, which comes after the struct of the same name (8-12, in the next test)
+    assert result["Parser.new"] == (18, 21)
+    assert result["std::fmt::Display for Parser.fmt"] == (27, 29)
+    assert result["Visit.visit"] == (33, 33) and result["Visit.done"] == (34, 34)
+    assert result["tests"] == (44, 50) and result["tests.parses"] == (48, 49)
+    assert result["run"] == (42, 42)
+    for name, span in [("MAX", (37, 37)), ("NAME", (38, 38)), ("Res", (39, 39)), ("square", (40, 40)), ("Token", (14, 15))]:
+        assert result[name] == span, name
+
+def test_rust_labels_summaries_and_notes():
+    outline = outline_text(RUST, ".rs")
+    lines = render(outline, FULL)
+    assert outline.summary == "Parses the input." and not outline.syntax_error
+    assert lines[:2] == ["Modules: config", "Uses: crate::config::{Config, Mode}, super::*"]
+    for line in ["8-12 struct Parser: A parser over text.", "14-15 enum Token: The tokens.", "17-24 impl Parser",
+                 "  18-21 new(): Makes a parser.", "26-30 impl std::fmt::Display for Parser", "32-35 trait Visit",
+                 "37-37 const MAX", "38-38 static NAME", "39-39 type Res", "40-40 macro square!", "42-42 run()", "44-50 mod tests"]:
+        assert line in lines, line
+    assert not any("LIMIT" in line for line in lines)  # Associated constants are not sections
+
+@pytest.mark.parametrize("query, expected", [
+    ("Parser.new", (18, 21)), ("struct Parser", (8, 12)), ("impl Parser", (17, 24)), ("square!", (40, 40)),
+    ("fn run", (42, 42)), ("tests.parses", (48, 49)), ("26-30 impl std::fmt::Display for Parser", (26, 30)),
+])
+def test_rust_sections_are_found_by_name(query, expected):
+    section, code, message = locate_section(outline_text(RUST, ".rs"), query)
+    assert section is not None, message
+    assert (section.start, section.end) == expected
+
+def test_a_struct_and_its_impl_are_told_apart_by_their_kind():
+    section, code, message = locate_section(outline_text(RUST, ".rs"), "Parser")
+    assert section is None and code == "multiple_sections"
+    assert "'struct Parser' (lines 8-12), 'impl Parser' (lines 17-24)" in message and "e.g. 'struct Parser'" in message
+
+def test_rust_doc_comment_after_code_on_the_same_line_is_not_the_next_items():
+    result = spans("const A: u8 = 1; /// About B\nconst B: u8 = 2;\n", ".rs")
+    assert result["B"] == (2, 2)
+
+def test_rust_syntax_error_is_reported_with_the_outline():
+    outline = outline_text("fn a() -> u8 {\n    1\n}\nfn b( {\n", ".rs")
+    assert outline.syntax_error == "Rust syntax error near line 4" and not outline.error
+    assert "a" in spans("fn a() -> u8 {\n    1\n}\nfn b( {\n", ".rs")
+
+def test_outline_after_write_warns_about_a_removed_rust_function():
+    report = outline_after_write("fn keep() {}\nfn gone() {}\n", "fn keep() {}\n", ".rs", 2000)
+    assert report["removed"] == ["gone()"] and any("gone()" in warning for warning in report["warnings"])
+
 # --- Markdown ---
 
 MARKDOWN = '''Intro text.

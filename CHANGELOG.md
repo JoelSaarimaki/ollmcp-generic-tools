@@ -5,6 +5,19 @@ invisible changes, a minor version for a big, fully new feature, and a major ver
 clients or projects rely on (a tool or parameter removed or renamed, a setting removed or renamed, a response format
 that clients read changed, set-up projects no longer working).
 
+## 1.0.1 (2026-11-30)
+
+- **Rust outlines**: `.rs` files are outlined with tree-sitter (the new dependency `tree-sitter-rust`): functions,
+  structs, enums, traits and impls with their methods, modules, type aliases, constants, statics and macros, with
+  their doc comment summaries. So Rust files get section reads (`section='Parser.new'`), the outline after every
+  write with its warnings about removed sections and new syntax errors, and the best-matching function in
+  `search_relevant_files`.
+- **Sections are also found by their label**, e.g. `struct Parser` apart from `impl Parser`; a name that matches
+  sections of the same name lists their labels to choose from.
+- **Cargo commands** in `commands-examples.json`: check (full and short), test, test by name, clippy, fmt check,
+  add and the direct dependencies.
+- Rust code blocks are marked as `rust` for highlighting.
+
 ## 1.0.0 (2026-11-14)
 
 The first numbered release; the version was 0.1.0 until then.

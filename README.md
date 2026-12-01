@@ -425,6 +425,7 @@ The `allowed_paths` setting lists folders and files inside forbidden folders tha
 - The most specific path wins: a forbidden path inside an allowed folder is still forbidden, e.g. `.ollmcp-tools/context/private` in `forbidden_paths`.
 - Paths are relative to `project_dir`, like `forbidden_paths`. The server refuses to start if an allowed path is not inside a forbidden folder (everything else is allowed already, so it is probably a typo), is outside `project_dir`, or is a protected file or the backup folder, which can never be allowed. An allowed folder does not need to exist yet: the AI creates it with its first plan.
 - `.gitignore` and `ignored_dirs` do not hide allowed paths from the outline and search tools: inside an allowed folder, only the part of a path below it is compared with them. A forbidden or ignored folder that contains an allowed path can be outlined and searched, and shows only what is allowed in it.
+- A file that `.gitignore` or `ignored_dirs` hides needs no allowed path, and cannot have one: it is not forbidden, so the `filesystem` tools read and change it when the AI asks for it by its path. To show it in outlines and searches as well, list it in [`read_only_files`](#read-only-files); it can then not be changed.
 - The `git` toolset still leaves out the whole forbidden folder, allowed paths included, as git cannot include a path again after excluding its folder. Its error for such a path says so.
 
 ### Read-only files

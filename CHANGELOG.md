@@ -5,6 +5,14 @@ invisible changes, a minor version for a big, fully new feature, and a major ver
 clients or projects rely on (a tool or parameter removed or renamed, a setting removed or renamed, a response format
 that clients read changed, set-up projects no longer working).
 
+## 1.0.2 (2026-11-30)
+
+- **The instructions template asks the model to reuse the project's existing functions** before writing a
+  calculation, check or format, and says how to find them; that a type check or build alone is not a test run; and
+  that a result must match the examples a request gives. Measured through Local Fox with qwen3.6:35b on Python,
+  React/TypeScript and Rust projects with hidden tests: it reused the existing helpers more often and passed 9 of 10
+  hidden tests instead of 8. Projects set up earlier keep their instructions.
+
 ## 1.0.1 (2026-11-30)
 
 - **Rust outlines**: `.rs` files are outlined with tree-sitter (the new dependency `tree-sitter-rust`): functions,

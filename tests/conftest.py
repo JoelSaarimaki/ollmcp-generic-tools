@@ -61,16 +61,28 @@ class Project:
         path.write_text(json.dumps(settings), encoding="utf-8")
         return path
 
-    def _use_config(self):
-        if not self.config_path.exists():
-            self.configure()
-        self._monkeypatch.setenv("MCP_TOOLS_CONFIG", str(self.config_path))
+    def _use_config(self, given: dict | None = None):
+        """Points the tools at the config file, or with given at that config as JSON in MCP_TOOLS_CONFIG_JSON."""
+        if given is not None:
+            self._monkeypatch.delenv("MCP_TOOLS_CONFIG", raising=False)
+            self._monkeypatch.setenv("MCP_TOOLS_CONFIG_JSON", json.dumps(given))
+        else:
+            if not self.config_path.exists():
+                self.configure()
+            self._monkeypatch.delenv("MCP_TOOLS_CONFIG_JSON", raising=False)
+            self._monkeypatch.setenv("MCP_TOOLS_CONFIG", str(self.config_path))
         for name in [name for name in sys.modules if name.startswith(f"{PACKAGE}.") and name not in KEPT_MODULES]:
             del sys.modules[name]
 
     def load(self, toolset: str):
         """Loads a toolset module, such as 'filesystem', with the project's config."""
         self._use_config()
+        return importlib.import_module(f"{PACKAGE}.{toolset}")
+
+    def load_given(self, toolset: str, **settings):
+        """Loads a toolset module with a config given as JSON, as a client that writes no config file does,
+        with the project's absolute path as project_dir."""
+        self._use_config({"project_dir": str(self.root), **settings})
         return importlib.import_module(f"{PACKAGE}.{toolset}")
 
     def common(self):
@@ -108,17 +120,21 @@ def make_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     _use_temporary_home(tmp_path, monkeypatch)
     return lambda rel: Project(tmp_path / rel, monkeypatch)
 
-def start_server(config_path: Path | None) -> subprocess.CompletedProcess:
+def start_server(config_path: Path | None, config_json: str | None = None) -> subprocess.CompletedProcess:
     """
     Creates the server with its enabled toolsets in a separate process, as a real start would, without
     running it, and returns the finished process. A config error makes the process fail with the error message in stderr.
+    The config is the file config_path, or the JSON config_json given in MCP_TOOLS_CONFIG_JSON, or both.
     """
     code = ("import sys; sys.path.insert(0, sys.argv[1]); "
             "from ollmcp_tools.__main__ import create_server; create_server()")
     env = dict(os.environ)
     env.pop("MCP_TOOLS_CONFIG", None)
+    env.pop("MCP_TOOLS_CONFIG_JSON", None)
     if config_path is not None:
         env["MCP_TOOLS_CONFIG"] = str(config_path)
+    if config_json is not None:
+        env["MCP_TOOLS_CONFIG_JSON"] = config_json
     return subprocess.run([sys.executable, "-c", code, str(REPO_DIR)],
                           env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
 

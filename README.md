@@ -150,6 +150,10 @@ All settings except `project_dir` are optional. An optional setting that is left
 
 The AI can see the effective configuration with the `get_tools_config` tool of the `filesystem` toolset.
 
+#### A config given by the client
+
+A client that keeps the config in its own memory, and writes no file, can give the config itself as JSON in the `MCP_TOOLS_CONFIG_JSON` environment variable instead of `MCP_TOOLS_CONFIG`. Local Fox does this for a temporary project, which leaves nothing in the project folder. The settings and checks are the same, but `project_dir` must be an absolute path, as there is no config file it could be relative to; the other paths are relative to `project_dir` as before. Setting both variables stops the server. Such a config cannot be changed by the AI at all, as it is in no file, so `get_tools_config` shows its `config_file` as `null`.
+
 ### Choosing the toolsets
 
 | Toolset | Tools |

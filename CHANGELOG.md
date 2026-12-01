@@ -5,6 +5,14 @@ invisible changes, a minor version for a big, fully new feature, and a major ver
 clients or projects rely on (a tool or parameter removed or renamed, a setting removed or renamed, a response format
 that clients read changed, set-up projects no longer working).
 
+## 1.0.3 (2026-12-01)
+
+- **A config given by the client**: the `MCP_TOOLS_CONFIG_JSON` environment variable gives the tools config itself as
+  JSON, instead of the path of a config file in `MCP_TOOLS_CONFIG`, for a client that keeps the config in its memory
+  and writes nothing into the project folder (Local Fox's temporary projects). The same settings and checks apply;
+  `project_dir` must be absolute, and setting both variables stops the server. `get_tools_config` shows its
+  `config_file` as `null`, and there is no config file to protect. Errors name the config's source.
+
 ## 1.0.2 (2026-11-30)
 
 - **The instructions template asks the model to reuse the project's existing functions** before writing a

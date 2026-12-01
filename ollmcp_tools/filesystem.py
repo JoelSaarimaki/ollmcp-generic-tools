@@ -1193,7 +1193,8 @@ def get_tools_config() -> str:
 
         return json.dumps({
             "success": True,
-            "config_file": CONFIG_PATH.as_posix(),
+            # None when the client gave the config itself (MCP_TOOLS_CONFIG_JSON): it is then in no file
+            "config_file": CONFIG_PATH.as_posix() if CONFIG_PATH else None,
             "toolsets": {
                 "enabled": ENABLED_TOOLSETS,
                 "not_served": UNAVAILABLE_TOOLSETS,

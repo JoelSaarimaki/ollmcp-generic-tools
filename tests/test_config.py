@@ -163,3 +163,48 @@ def test_get_config_reports_custom_ignored_dirs(project):
 def test_instructions_file_is_accepted(project):
     result = start_server(project.configure(instructions_file="docs/instructions.md"))
     assert result.returncode == 0, result.stderr
+
+# --- A config given as JSON (MCP_TOOLS_CONFIG_JSON) ---
+
+def test_a_config_given_as_json_starts_the_server(project):
+    result = start_server(None, json.dumps({"project_dir": str(project.root)}))
+    assert result.returncode == 0, result.stderr
+
+@pytest.mark.parametrize("config_json, message", [
+    ("{ project_dir: . }", "MCP_TOOLS_CONFIG_JSON: not valid JSON"),
+    ("[]", "the config must be a JSON object"),
+    ('{"forbidden_paths": []}', "'project_dir' is required"),
+    ('{"project_dir": "."}', "'project_dir' must be an absolute path"),
+    ('{"project_dir": "PROJECT", "forbiden_paths": []}', "The tools config of MCP_TOOLS_CONFIG_JSON: unknown settings"),
+    ('{"project_dir": "PROJECT", "max_output_chars": "4000"}', "The tools config of MCP_TOOLS_CONFIG_JSON: 'max_output_chars' must be a whole number"),
+    ('{"project_dir": "PROJECT/missing"}', "'project_dir' is not an existing folder"),
+])
+def test_an_invalid_config_given_as_json_stops_the_server(project, config_json, message):
+    project.root.mkdir(exist_ok=True)
+    result = start_server(None, config_json.replace("PROJECT", project.root.as_posix()))
+    assert result.returncode != 0
+    assert message in result.stderr
+
+def test_a_config_file_and_a_config_given_as_json_together_stop_the_server(project):
+    result = start_server(project.configure(), json.dumps({"project_dir": str(project.root)}))
+    assert result.returncode != 0
+    assert "Both 'MCP_TOOLS_CONFIG' and 'MCP_TOOLS_CONFIG_JSON' are set" in result.stderr
+
+def test_a_config_given_as_json_resolves_paths_against_project_dir(project):
+    project.write("secret/key.txt", "k")
+    project.write("src/app.py", "x = 1\n")
+    fs = project.load_given("filesystem", forbidden_paths=["secret"])
+    assert "x = 1" in fs.read_file_with_metadata("src/app.py")
+    assert "forbidden" in fs.read_file_with_metadata("secret/key.txt")
+    config = json.loads(fs.get_tools_config())
+    assert config["config_file"] is None
+    assert config["shared"]["project_dir"] == project.root.resolve().as_posix()
+    # There is no config file to protect, only the user config file
+    assert config["shared"]["protected_files"] == [config["web_search"]["user_config_file"]]
+
+def test_a_config_given_as_json_leaves_a_tools_config_file_in_the_project_unprotected_by_path(project):
+    # A project opened with a config given as JSON may have a config file of its own; only the config given counts
+    project.configure(forbidden_paths=["src"])
+    project.write("src/app.py", "x = 1\n")
+    fs = project.load_given("filesystem")
+    assert "x = 1" in fs.read_file_with_metadata("src/app.py")

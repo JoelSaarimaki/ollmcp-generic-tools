@@ -2,9 +2,10 @@
 """
 Shared configuration and helpers for the toolsets of this package.
 
-All settings come from one JSON config file, whose path is given with the MCP_TOOLS_CONFIG
-environment variable. The config is loaded when this module is first imported, before any toolset,
-so that every toolset sees exactly the same project folder, forbidden paths and output limit.
+All settings come from one JSON config: a file whose path is given with the MCP_TOOLS_CONFIG environment
+variable, or the JSON itself in MCP_TOOLS_CONFIG_JSON, for a client that keeps the config in its memory and writes
+no file. The config is loaded when this module is first imported, before any toolset, so that every toolset sees
+exactly the same project folder, forbidden paths and output limit.
 """
 import fnmatch
 import inspect
@@ -24,6 +25,9 @@ from .locations import USER_CONFIG_PATH, default_backup_folder
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 CONFIG_ENV_VAR = "MCP_TOOLS_CONFIG"
+# The config itself as JSON, instead of a file: a client such as Local Fox gives it for a temporary project, where
+# nothing is written into the project folder. There is no file then that the AI could change.
+CONFIG_JSON_ENV_VAR = "MCP_TOOLS_CONFIG_JSON"
 CONFIG_KEYS = {"project_dir", "forbidden_paths", "max_output_chars", "gitignore_path", "command_registry", "command_suggestions", "allowed_paths", "read_only_files", "ignored_dirs", "backup_folder", "disabled_toolsets", "disabled_tools", "instructions_file"}
 USER_CONFIG_KEYS = {"ollama_api_key"}
 # Settings that were renamed or moved, with what to do instead, shown when an old config uses them
@@ -62,31 +66,46 @@ CODE_LANGUAGES = {
 
 # --- Config Loading ---
 
-def _load_config() -> tuple[Path, dict]:
+def _load_config() -> tuple[Path | None, str, dict]:
     """
-    Loads the config file named by MCP_TOOLS_CONFIG. Raises an error if it is not set, does not exist,
-    is not a JSON object or contains unknown settings, so that the server never starts with a wrong configuration.
+    Loads the config from the file named by MCP_TOOLS_CONFIG, or from the JSON given in MCP_TOOLS_CONFIG_JSON.
+    Returns the file (None for a config given as JSON), the name of the config's source for messages, and the config.
+    Raises an error if neither or both are set, the file does not exist, the config is not a JSON object, contains
+    unknown settings or has no project_dir, so that the server never starts with a wrong configuration. A config
+    given as JSON has no folder that a relative project_dir could be relative to, so its project_dir must be absolute.
     """
     raw_path = os.getenv(CONFIG_ENV_VAR)
-    if not raw_path:
-        raise RuntimeError(f"Environment variable '{CONFIG_ENV_VAR}' is not set. Set it in .mcp.json to the path of the tools config file.")
-    path = Path(raw_path).resolve()
-    if not path.is_file():
-        raise FileNotFoundError(f"{CONFIG_ENV_VAR}: config file not found: {path}")
-
-    with open(path, "r", encoding="utf-8") as f:
-        config = json.load(f)
+    raw_json = os.getenv(CONFIG_JSON_ENV_VAR)
+    if raw_path and raw_json:
+        raise RuntimeError(f"Both '{CONFIG_ENV_VAR}' and '{CONFIG_JSON_ENV_VAR}' are set. Set only one: the path of the tools config file, or the config itself as JSON.")
+    if raw_json:
+        path, source = None, f"The tools config of {CONFIG_JSON_ENV_VAR}"
+        try:
+            config = json.loads(raw_json)
+        except json.JSONDecodeError as e:
+            raise ValueError(f"{source}: not valid JSON: {e}") from e
+    else:
+        if not raw_path:
+            raise RuntimeError(f"Environment variable '{CONFIG_ENV_VAR}' is not set. Set it in .mcp.json to the path of the tools config file.")
+        path = Path(raw_path).resolve()
+        source = str(path)
+        if not path.is_file():
+            raise FileNotFoundError(f"{CONFIG_ENV_VAR}: config file not found: {path}")
+        with open(path, "r", encoding="utf-8") as f:
+            config = json.load(f)
     if not isinstance(config, dict):
-        raise ValueError(f"{path}: the config file must contain a JSON object.")
+        raise ValueError(f"{source}: the config file must contain a JSON object." if path else f"{source}: the config must be a JSON object.")
     moved = sorted(set(config) & set(MOVED_SETTINGS))
     if moved:
-        raise ValueError(f"{path}: '{moved[0]}' is no longer a setting of the tools config file: {MOVED_SETTINGS[moved[0]]}.")
+        raise ValueError(f"{source}: '{moved[0]}' is no longer a setting of the tools config file: {MOVED_SETTINGS[moved[0]]}.")
     unknown = set(config) - CONFIG_KEYS
     if unknown:
-        raise ValueError(f"{path}: unknown settings {sorted(unknown)}. Valid settings: {sorted(CONFIG_KEYS)}.")
+        raise ValueError(f"{source}: unknown settings {sorted(unknown)}. Valid settings: {sorted(CONFIG_KEYS)}.")
     if config.get("project_dir") in (None, ""):
-        raise ValueError(f"{path}: 'project_dir' is required.")
-    return path, config
+        raise ValueError(f"{source}: 'project_dir' is required.")
+    if path is None and (not isinstance(config["project_dir"], str) or not Path(config["project_dir"]).is_absolute()):
+        raise ValueError(f"{source}: 'project_dir' must be an absolute path, as the config is not in a file that it could be relative to.")
+    return path, source, config
 
 def _load_user_config() -> dict:
     """
@@ -115,7 +134,7 @@ def _setting_path(key: str, base_dir: Path) -> Path | None:
     if value is None or value == "":
         return None
     if not isinstance(value, str):
-        raise ValueError(f"{CONFIG_PATH}: '{key}' must be a path string.")
+        raise ValueError(f"{CONFIG_SOURCE}: '{key}' must be a path string.")
     p = Path(value)
     return (p if p.is_absolute() else base_dir / p).resolve()
 
@@ -125,7 +144,7 @@ def _setting_paths(key: str, base_dir: Path) -> list[Path]:
     """
     values = CONFIG.get(key) or []
     if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
-        raise ValueError(f"{CONFIG_PATH}: '{key}' must be a list of path strings.")
+        raise ValueError(f"{CONFIG_SOURCE}: '{key}' must be a list of path strings.")
     paths = [Path(v.strip()) for v in values if v.strip()]
     return [(p if p.is_absolute() else base_dir / p).resolve() for p in paths]
 
@@ -138,10 +157,10 @@ def _setting_ignored_dirs() -> set[str]:
     if values is None:
         return set(DEFAULT_IGNORED_DIRS)
     if not isinstance(values, list) or not all(isinstance(v, str) and v.strip() for v in values):
-        raise ValueError(f"{CONFIG_PATH}: 'ignored_dirs' must be a list of folder names.")
+        raise ValueError(f"{CONFIG_SOURCE}: 'ignored_dirs' must be a list of folder names.")
     paths = [v for v in values if "/" in v or "\\" in v]
     if paths:
-        raise ValueError(f"{CONFIG_PATH}: 'ignored_dirs' must contain folder names, not paths: {paths}. Folders with these names are skipped at any depth. To exclude one specific folder, add it to 'forbidden_paths' instead.")
+        raise ValueError(f"{CONFIG_SOURCE}: 'ignored_dirs' must contain folder names, not paths: {paths}. Folders with these names are skipped at any depth. To exclude one specific folder, add it to 'forbidden_paths' instead.")
     return {v.strip() for v in values}
 
 def _setting_names(key: str, valid: list[str]) -> set[str]:
@@ -153,10 +172,10 @@ def _setting_names(key: str, valid: list[str]) -> set[str]:
     if values is None:
         return set()
     if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
-        raise ValueError(f"{CONFIG_PATH}: '{key}' must be a list of names.")
+        raise ValueError(f"{CONFIG_SOURCE}: '{key}' must be a list of names.")
     unknown = [v for v in values if v not in valid]
     if unknown:
-        raise ValueError(f"{CONFIG_PATH}: '{key}' contains unknown names {unknown}. Valid names: {valid}.")
+        raise ValueError(f"{CONFIG_SOURCE}: '{key}' contains unknown names {unknown}. Valid names: {valid}.")
     return set(values)
 
 def _user_secret(key: str) -> str | None:
@@ -178,12 +197,13 @@ def _setting_max_output_chars() -> int:
     if value is None:
         return DEFAULT_MAX_OUTPUT_CHARS
     if not isinstance(value, int) or isinstance(value, bool):
-        raise ValueError(f"{CONFIG_PATH}: 'max_output_chars' must be a whole number.")
+        raise ValueError(f"{CONFIG_SOURCE}: 'max_output_chars' must be a whole number.")
     return max(MIN_MAX_OUTPUT_CHARS, value)
 
-# project_dir is relative to the folder of the config file, and every other path in it is relative to project_dir
-CONFIG_PATH, CONFIG = _load_config()
-CONFIG_DIR = CONFIG_PATH.parent
+# project_dir is relative to the folder of the config file, and every other path in it is relative to project_dir.
+# CONFIG_PATH is None for a config given as JSON (MCP_TOOLS_CONFIG_JSON), whose project_dir is absolute.
+CONFIG_PATH, CONFIG_SOURCE, CONFIG = _load_config()
+CONFIG_DIR = CONFIG_PATH.parent if CONFIG_PATH else None
 USER_CONFIG = _load_user_config()
 # API key for Ollama's hosted web search and fetch (the web toolset). Never shown to the AI: the user config file is protected.
 # A client that keeps the key in its own settings (Local Fox) gives it in API_KEY_ENV_VAR instead. Set at all, even
@@ -200,18 +220,18 @@ DISABLED_TOOLS = _setting_names("disabled_tools", [tool for tools in TOOLSETS.va
 ENABLED_TOOLSETS = [name for name, tools in TOOLSETS.items()
                     if name not in DISABLED_TOOLSETS and not DISABLED_TOOLS.issuperset(tools)]
 if not ENABLED_TOOLSETS:
-    raise ValueError(f"{CONFIG_PATH}: 'disabled_toolsets' and 'disabled_tools' disable every tool.")
+    raise ValueError(f"{CONFIG_SOURCE}: 'disabled_toolsets' and 'disabled_tools' disable every tool.")
 # Enabled toolsets that are not served, with the reason, shown by get_tools_config. Without an API key the web tools
 # could only return an error, and every tool definition costs the model context on every request.
 UNAVAILABLE_TOOLSETS = {"web": NO_KEY} if "web" in ENABLED_TOOLSETS and not OLLAMA_API_KEY else {}
 ENABLED_TOOLSETS = [name for name in ENABLED_TOOLSETS if name not in UNAVAILABLE_TOOLSETS]
 if not ENABLED_TOOLSETS:
-    raise ValueError(f"{CONFIG_PATH}: the only enabled toolset is 'web', and {NO_KEY}"
+    raise ValueError(f"{CONFIG_SOURCE}: the only enabled toolset is 'web', and {NO_KEY}"
                      + ("." if KEY_FROM_CLIENT else f" {USER_CONFIG_PATH}."))
-PROJECT_DIR = _setting_path("project_dir", CONFIG_DIR)
+PROJECT_DIR = _setting_path("project_dir", CONFIG_DIR or Path.cwd())
 if not PROJECT_DIR.is_dir():
-    raise NotADirectoryError(f"{CONFIG_PATH}: 'project_dir' is not an existing folder: {PROJECT_DIR}."
-                             f" '{CONFIG['project_dir']}' is relative to the folder of the config file, {CONFIG_DIR}.")
+    raise NotADirectoryError(f"{CONFIG_SOURCE}: 'project_dir' is not an existing folder: {PROJECT_DIR}."
+                             + (f" '{CONFIG['project_dir']}' is relative to the folder of the config file, {CONFIG_DIR}." if CONFIG_DIR else ""))
 FORBIDDEN_PATHS = _setting_paths("forbidden_paths", PROJECT_DIR)
 # Folders and files inside forbidden folders that the tools may use again, e.g. the AI's plans in .ollmcp-tools/context.
 # The most specific path wins, so a forbidden path inside an allowed one stays forbidden.
@@ -227,31 +247,32 @@ REGISTRY_PATH = _setting_path("command_registry", PROJECT_DIR)
 COMMAND_SUGGESTIONS = _setting_path("command_suggestions", PROJECT_DIR)
 # Files protected by their path: the tools config file, the user config file and the command registry. If the AI could
 # change them, it could remove its own restrictions or register any command, which would take effect at the next server start.
-PROTECTED_PATHS = [CONFIG_PATH, USER_CONFIG_PATH] + ([REGISTRY_PATH] if REGISTRY_PATH else [])
+# A config given as JSON has no file to protect.
+PROTECTED_PATHS = ([CONFIG_PATH] if CONFIG_PATH else []) + [USER_CONFIG_PATH] + ([REGISTRY_PATH] if REGISTRY_PATH else [])
 # Files the tools can read wherever they are, also in a forbidden folder or outside project_dir, but never change,
 # such as the project instructions
 READ_ONLY_FILES = _setting_paths("read_only_files", PROJECT_DIR)
 IGNORED_DIRS = _setting_ignored_dirs()
 BACKUP_DIR = _setting_path("backup_folder", PROJECT_DIR) or default_backup_folder(PROJECT_DIR)
 if PROJECT_DIR.is_relative_to(BACKUP_DIR):
-    raise ValueError(f"{CONFIG_PATH}: 'backup_folder' must not contain 'project_dir', as the backup folder is hidden from the tools: {BACKUP_DIR}")
+    raise ValueError(f"{CONFIG_SOURCE}: 'backup_folder' must not contain 'project_dir', as the backup folder is hidden from the tools: {BACKUP_DIR}")
 if COMMAND_SUGGESTIONS and (COMMAND_SUGGESTIONS in PROTECTED_PATHS or COMMAND_SUGGESTIONS.name.lower() in PROTECTED_FILE_NAMES
                             or COMMAND_SUGGESTIONS.is_relative_to(BACKUP_DIR)):
-    raise ValueError(f"{CONFIG_PATH}: 'command_suggestions' must be a file of its own, not the tools config file, the user config file, the 'command_registry', a '.mcp.json' file or in the backup folder: {COMMAND_SUGGESTIONS}")
+    raise ValueError(f"{CONFIG_SOURCE}: 'command_suggestions' must be a file of its own, not the tools config file, the user config file, the 'command_registry', a '.mcp.json' file or in the backup folder: {COMMAND_SUGGESTIONS}")
 for allowed in ALLOWED_PATHS:
     if not allowed.is_relative_to(PROJECT_DIR):
-        raise ValueError(f"{CONFIG_PATH}: 'allowed_paths' must be inside 'project_dir', {PROJECT_DIR}: {allowed}")
+        raise ValueError(f"{CONFIG_SOURCE}: 'allowed_paths' must be inside 'project_dir', {PROJECT_DIR}: {allowed}")
     if not any(allowed != forbidden and allowed.is_relative_to(forbidden) for forbidden in FORBIDDEN_PATHS):
-        raise ValueError(f"{CONFIG_PATH}: 'allowed_paths' must be inside a folder of 'forbidden_paths', as everything else in 'project_dir' is allowed already: {allowed}."
+        raise ValueError(f"{CONFIG_SOURCE}: 'allowed_paths' must be inside a folder of 'forbidden_paths', as everything else in 'project_dir' is allowed already: {allowed}."
                          f" The paths are relative to 'project_dir', {PROJECT_DIR}.")
     if allowed in PROTECTED_PATHS or allowed.name.lower() in PROTECTED_FILE_NAMES or allowed.is_relative_to(BACKUP_DIR):
-        raise ValueError(f"{CONFIG_PATH}: 'allowed_paths' cannot allow a protected file or the backup folder: {allowed}")
+        raise ValueError(f"{CONFIG_SOURCE}: 'allowed_paths' cannot allow a protected file or the backup folder: {allowed}")
 for read_only in READ_ONLY_FILES:
     if not read_only.is_file():
-        raise FileNotFoundError(f"{CONFIG_PATH}: 'read_only_files' names a file that does not exist: {read_only}."
+        raise FileNotFoundError(f"{CONFIG_SOURCE}: 'read_only_files' names a file that does not exist: {read_only}."
                                 f" The paths are relative to 'project_dir', {PROJECT_DIR}.")
     if read_only in PROTECTED_PATHS or read_only.name.lower() in PROTECTED_FILE_NAMES or read_only.is_relative_to(BACKUP_DIR):
-        raise ValueError(f"{CONFIG_PATH}: 'read_only_files' cannot contain a protected file or a file in the backup folder: {read_only}")
+        raise ValueError(f"{CONFIG_SOURCE}: 'read_only_files' cannot contain a protected file or a file in the backup folder: {read_only}")
 # How the outline and search tools treat a path (see visibility)
 SHOWN, THROUGH, HIDDEN = "shown", "through", "hidden"
 

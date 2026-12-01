@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ollmcp-tools"
-version = "1.0.2"  # The only place of the version; see Versions in DEVELOPMENT.md
+version = "1.0.3"  # The only place of the version; see Versions in DEVELOPMENT.md
 description = "MCP tools for AI-driven development with small local models in ollmcp"
 readme = "README.md"
 requires-python = ">=3.10"
